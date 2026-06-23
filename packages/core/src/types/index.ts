@@ -191,6 +191,39 @@ export interface CallNextPatientDTO {
   appointmentDate: string;
 }
 
+/** DTO for marking a patient absent (staff action). */
+export interface MarkAbsentDTO {
+  appointmentId: string;
+  performedBy: string;
+  reason?: string;
+  gracePeriodMinutes?: number; // Default: 15 minutes
+  allowedStaffIds?: string[];
+}
+
+/** DTO for resolving an absent appointment (rebook vs waitlist). */
+export interface ResolveAbsentDTO {
+  appointmentId: string;
+  performedBy: string;
+  resolution: 'rebooked' | 'waitlist';
+  allowedStaffIds?: string[];
+}
+
+/** Absent-patient record (the `absent_patients` table). */
+export interface AbsentPatient {
+  id: string;
+  appointmentId: string;
+  clinicId: string;
+  patientId: string;
+  markedAbsentAt: Date;
+  returnedAt?: Date;
+  newPosition?: number;
+  notificationSent: boolean;
+  gracePeriodEndsAt?: Date;
+  autoCancelled: boolean;
+  createdAt: Date;
+  updatedAt: Date;
+}
+
 /**
  * Manual queue-action types, recorded in the `queue_overrides` audit trail.
  * Mirrors the web enum so staff queue operations are auditable from core.
