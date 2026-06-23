@@ -11,6 +11,15 @@ node_modules
 dist
 dist-ssr
 *.local
+coverage
+
+# Foreign lockfiles — this is a pnpm workspace; pnpm-lock.yaml is the only lockfile.
+# A stray npm/yarn lockfile re-triggers the npm-vs-pnpm node_modules conflict.
+package-lock.json
+yarn.lock
+
+# Vite writes these temp files when bundling its config
+*.timestamp-*.mjs
 
 # Editor directories and files
 .vscode/*
