@@ -15,7 +15,7 @@ import type {
   BookingResponse,
   AvailableSlotsResponse,
   QueueMode,
-  AppointmentType,
+  AppointmentTypeConfig,
   NextAvailableSlot
 } from '../../types.js';
 import { BaseService } from '../BaseService.js';
@@ -194,7 +194,7 @@ export class BookingService extends BaseService {
   /**
    * Get queue mode for a specific date
    */
-  async getQueueMode(clinicId: string, date: string): Promise<QueueMode> {
+  async getQueueMode(clinicId: string, date: string): Promise<QueueMode | null> {
     this.logger.setContext({
       service: 'BookingService',
       operation: 'getQueueMode',
@@ -219,7 +219,7 @@ export class BookingService extends BaseService {
    */
   async getClinicInfo(clinicId: string): Promise<{
     clinic: ClinicDetails;
-    appointmentTypes: AppointmentType[];
+    appointmentTypes: AppointmentTypeConfig[];
   }> {
     return this.executeWithLogging('getClinicInfo', {
       service: 'BookingService',

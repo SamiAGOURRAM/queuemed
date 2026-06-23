@@ -64,7 +64,11 @@ export interface AppointmentAvailability {
 // ============================================================================
 // QUEUE TYPES
 // ============================================================================
-export type QueueMode = 'fluid' | 'slotted' | 'hybrid' | null;
+export enum QueueMode {
+  SLOTTED = 'slotted',
+  FLUID = 'fluid',
+  HYBRID = 'hybrid',
+}
 
 export enum AppointmentStatus {
   SCHEDULED = 'scheduled',
@@ -74,6 +78,46 @@ export enum AppointmentStatus {
   CANCELLED = 'cancelled',
   NO_SHOW = 'no_show',
   RESCHEDULED = 'rescheduled',
+}
+
+/**
+ * Visit type (the kind of appointment). Canonical queue-domain enum adopted
+ * from the web model. Distinct from AppointmentTypeConfig, which is the
+ * clinic-settings config object describing a bookable type's label/duration.
+ */
+export enum AppointmentType {
+  CONSULTATION = 'consultation',
+  FOLLOW_UP = 'follow_up',
+  EMERGENCY = 'emergency',
+  PROCEDURE = 'procedure',
+  VACCINATION = 'vaccination',
+  SCREENING = 'screening',
+}
+
+export enum PaymentStatus {
+  UNPAID = 'unpaid',
+  PAID = 'paid',
+  PARTIALLY_PAID = 'partially_paid',
+  REFUNDED = 'refunded',
+  WAIVED = 'waived',
+}
+
+export enum SkipReason {
+  PATIENT_ABSENT = 'patient_absent',
+  PATIENT_PRESENT = 'patient_present',
+  EMERGENCY_CASE = 'emergency_case',
+  DOCTOR_PREFERENCE = 'doctor_preference',
+  LATE_ARRIVAL = 'late_arrival',
+  TECHNICAL_ISSUE = 'technical_issue',
+  OTHER = 'other',
+}
+
+export enum WaitlistStatus {
+  WAITING = 'waiting',
+  NOTIFIED = 'notified',
+  PROMOTED = 'promoted',
+  EXPIRED = 'expired',
+  CANCELLED = 'cancelled',
 }
 
 export interface QueueEntry {
@@ -236,11 +280,15 @@ export interface ClinicSettings {
     end: string;
   };
   queueMode?: QueueMode;
-  appointmentTypes?: AppointmentType[];
+  appointmentTypes?: AppointmentTypeConfig[];
   [key: string]: unknown;
 }
 
-export interface AppointmentType {
+/**
+ * Clinic-settings config describing a bookable appointment type (label, how
+ * long it takes). Distinct from the AppointmentType enum (the visit kind).
+ */
+export interface AppointmentTypeConfig {
   name: string;
   label: string;
   duration: number;

@@ -11,7 +11,7 @@ import type {
   AvailableSlotsResponse,
   AppointmentAvailability,
   QueueMode,
-  AppointmentType,
+  AppointmentTypeConfig,
   Tables,
 } from '../../types.js';
 
@@ -31,13 +31,13 @@ export interface IBookingRepository {
   getClinicDetails(clinicId: string): Promise<ClinicDetails>;
 
   /** Get appointment types available at a clinic (settings → custom → defaults). */
-  getAppointmentTypes(clinicId: string): Promise<AppointmentType[]>;
+  getAppointmentTypes(clinicId: string): Promise<AppointmentTypeConfig[]>;
 
   /** Subscribe to real-time slot updates for a clinic + date. Returns unsubscribe fn. */
   subscribeToSlotUpdates(clinicId: string, date: string, callback: () => void): () => void;
 
   /** Get the effective queue mode for a clinic on a date. */
-  getQueueModeForDate(clinicId: string, date: string): Promise<QueueMode>;
+  getQueueModeForDate(clinicId: string, date: string): Promise<QueueMode | null>;
 
   /** Get available slots respecting the clinic's queue mode. */
   getAvailableSlotsForMode(

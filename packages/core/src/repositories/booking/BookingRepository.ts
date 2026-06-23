@@ -15,9 +15,9 @@ import type {
   BookingResponse,
   AvailableSlotsResponse,
   AppointmentAvailability,
-  QueueMode,
-  AppointmentType,
+  AppointmentTypeConfig,
 } from '../../types.js';
+import { QueueMode } from '../../types.js';
 
 export class BookingRepository extends BaseRepository implements IBookingRepository {
   constructor(client: SupabaseClient<Database>, logger: ILogger) {
@@ -65,7 +65,7 @@ export class BookingRepository extends BaseRepository implements IBookingReposit
   /**
    * Get appointment types for a clinic
    */
-  async getAppointmentTypes(clinicId: string): Promise<AppointmentType[]> {
+  async getAppointmentTypes(clinicId: string): Promise<AppointmentTypeConfig[]> {
     try {
       // Appointment types are stored in clinics.settings — there is no
       // clinic_appointment_types table. Fall back to defaults when none are set.
@@ -75,7 +75,7 @@ export class BookingRepository extends BaseRepository implements IBookingReposit
         .eq('id', clinicId)
         .single();
 
-      const settings = clinic?.settings as { appointment_types?: AppointmentType[] } | null;
+      const settings = clinic?.settings as { appointment_types?: AppointmentTypeConfig[] } | null;
       if (settings?.appointment_types) {
         return settings.appointment_types;
       }
@@ -90,7 +90,7 @@ export class BookingRepository extends BaseRepository implements IBookingReposit
   /**
    * Get default appointment types
    */
-  private getDefaultAppointmentTypes(): AppointmentType[] {
+  private getDefaultAppointmentTypes(): AppointmentTypeConfig[] {
     return [
       { name: 'consultation', label: 'Consultation', duration: 15 },
       { name: 'follow_up', label: 'Follow-up', duration: 10 },
@@ -131,7 +131,7 @@ export class BookingRepository extends BaseRepository implements IBookingReposit
   /**
    * Get queue mode for a specific date
    */
-  async getQueueModeForDate(clinicId: string, date: string): Promise<QueueMode> {
+  async getQueueModeForDate(clinicId: string, date: string): Promise<QueueMode | null> {
     try {
       const data = await this.executeRpc<string>(
         'get_queue_mode_for_date',
@@ -180,11 +180,11 @@ export class BookingRepository extends BaseRepository implements IBookingReposit
     const mode = await this.getQueueModeForDate(clinicId, date);
     
     // If free queue mode (fluid), return empty slots
-    if (mode === 'fluid') {
+    if (mode === QueueMode.FLUID) {
       return {
         available: true,
         slots: [],
-        mode: 'fluid'
+        mode: QueueMode.FLUID
       };
     }
 
@@ -205,7 +205,7 @@ export class BookingRepository extends BaseRepository implements IBookingReposit
 
     return {
       ...data,
-      mode: mode || 'slotted'
+      mode: mode || QueueMode.SLOTTED
     };
   }
 
