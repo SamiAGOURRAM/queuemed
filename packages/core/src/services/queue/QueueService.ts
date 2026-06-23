@@ -10,7 +10,6 @@ import {
   QueueActionType,
   QueueMode,
   type QueueEntry,
-  type DailyScheduleEntry,
   type CallNextPatientDTO,
   type ReorderQueueDTO,
 } from '../../types.js';
@@ -25,21 +24,6 @@ export class QueueService extends BaseService {
     logger: ILogger
   ) {
     super(logger);
-  }
-
-  /**
-   * Get daily schedule for a staff member
-   */
-  async getDailySchedule(staffId: string, targetDate: string): Promise<DailyScheduleEntry[]> {
-    return this.executeWithLogging('getDailySchedule', {
-      service: 'QueueService',
-      staffId,
-      targetDate,
-    }, async () => {
-      const schedule = await this.repository.getDailySchedule(staffId, targetDate);
-      this.logger.info('Daily schedule fetched', { entryCount: schedule.length });
-      return schedule;
-    });
   }
 
   /**
@@ -83,59 +67,6 @@ export class QueueService extends BaseService {
       if (!entry) {
         throw new NotFoundError('Appointment', appointmentId);
       }
-      return entry;
-    });
-  }
-
-  /**
-   * Get queue position for a patient
-   */
-  async getQueuePosition(
-    clinicId: string,
-    patientId: string,
-    date: string
-  ): Promise<{ position: number; total: number; estimatedWait: number } | null> {
-    return this.executeWithLogging('getQueuePosition', {
-      service: 'QueueService',
-      clinicId,
-      userId: patientId,
-      date,
-    }, async () => {
-      const position = await this.repository.getQueuePosition(clinicId, patientId, date);
-      this.logger.info('Queue position fetched', position || { notFound: true });
-      return position;
-    });
-  }
-
-  /**
-   * Check in a patient
-   */
-  async checkInPatient(appointmentId: string): Promise<QueueEntry> {
-    return this.executeWithLogging('checkInPatient', {
-      service: 'QueueService',
-      appointmentId,
-    }, async () => {
-      this.logger.info('Checking in patient');
-
-      // Verify appointment exists and is in correct state
-      const existing = await this.repository.getQueueEntry(appointmentId);
-      if (!existing) {
-        throw new NotFoundError('Appointment', appointmentId);
-      }
-
-      if (existing.status !== AppointmentStatus.SCHEDULED) {
-        throw new BusinessRuleError(
-          `Cannot check in: appointment is ${existing.status}`,
-          'INVALID_STATUS_FOR_CHECKIN'
-        );
-      }
-
-      const entry = await this.repository.checkInPatient(appointmentId);
-
-      this.logger.info('Patient checked in successfully', {
-        queuePosition: entry.queuePosition
-      });
-
       return entry;
     });
   }

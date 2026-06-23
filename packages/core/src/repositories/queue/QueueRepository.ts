@@ -12,7 +12,6 @@ import {
   AppointmentType,
   QueueMode,
   type QueueEntry,
-  type DailyScheduleEntry,
   type SkipReason,
   type PaymentStatus,
 } from '../../types.js';
@@ -21,26 +20,6 @@ import { NotFoundError } from '../../errors.js';
 export class QueueRepository extends BaseRepository implements IQueueRepository {
   constructor(client: SupabaseClient<Database>, logger: ILogger) {
     super(client, logger, 'QueueRepository');
-  }
-
-  /**
-   * Get daily schedule for a staff member
-   */
-  async getDailySchedule(
-    staffId: string,
-    targetDate: string
-  ): Promise<DailyScheduleEntry[]> {
-    return this.executeRpc<DailyScheduleEntry[]>(
-      // FIXME(type-ssot): phantom RPC — 'get_daily_schedule' is not defined in any
-      // migration and 404s at runtime (reached via the queue_getSchedule MCP tool).
-      // Pre-existing dormant bug; needs the real RPC name or a rewrite. See report.
-      'get_daily_schedule' as unknown as keyof Database['public']['Functions'],
-      {
-        p_staff_id: staffId,
-        p_target_date: targetDate
-      },
-      'Failed to fetch daily schedule'
-    );
   }
 
   /**
@@ -224,42 +203,6 @@ export class QueueRepository extends BaseRepository implements IQueueRepository 
     }
 
     return this.mapToQueueEntry(data);
-  }
-
-  /**
-   * Get queue position for a patient's appointment
-   */
-  async getQueuePosition(
-    clinicId: string,
-    patientId: string,
-    date: string
-  ): Promise<{ position: number; total: number; estimatedWait: number } | null> {
-    return this.executeRpc<{ position: number; total: number; estimatedWait: number } | null>(
-      // FIXME(type-ssot): phantom RPC — 'get_queue_position' is not defined in any
-      // migration and 404s at runtime. Pre-existing dormant bug; needs the real RPC
-      // name or a rewrite. See report.
-      'get_queue_position' as unknown as keyof Database['public']['Functions'],
-      {
-        p_clinic_id: clinicId,
-        p_patient_id: patientId,
-        p_date: date
-      },
-      'Failed to get queue position'
-    );
-  }
-
-  /**
-   * Check in a patient
-   */
-  async checkInPatient(appointmentId: string): Promise<QueueEntry> {
-    return this.executeRpc<QueueEntry>(
-      // FIXME(type-ssot): phantom RPC — 'check_in_patient' is not defined in any
-      // migration and 404s at runtime. Pre-existing dormant bug; needs the real RPC
-      // name or a rewrite. See report.
-      'check_in_patient' as unknown as keyof Database['public']['Functions'],
-      { p_appointment_id: appointmentId },
-      'Failed to check in patient'
-    );
   }
 
   /**

@@ -184,8 +184,6 @@ export interface QueueEntry {
   resource?: QueueResource;
 }
 
-/** A daily-schedule entry is a QueueEntry with the patient relation populated. */
-export type DailyScheduleEntry = QueueEntry;
 
 export interface CallNextPatientDTO {
   clinicId: string;

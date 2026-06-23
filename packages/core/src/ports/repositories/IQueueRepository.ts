@@ -7,7 +7,6 @@
 
 import type {
   QueueEntry,
-  DailyScheduleEntry,
   QueueMode,
   AppointmentStatus,
   QueueActionType,
@@ -25,24 +24,11 @@ export interface QueueOverrideInput {
 }
 
 export interface IQueueRepository {
-  /** Get daily schedule for a staff member. */
-  getDailySchedule(staffId: string, targetDate: string): Promise<DailyScheduleEntry[]>;
-
   /** Get all queue entries for a clinic on a specific date. */
   getQueueEntries(clinicId: string, date: string): Promise<QueueEntry[]>;
 
   /** Get a single queue entry by appointment ID. */
   getQueueEntry(appointmentId: string): Promise<QueueEntry | null>;
-
-  /** Get a patient's queue position + estimated wait. */
-  getQueuePosition(
-    clinicId: string,
-    patientId: string,
-    date: string,
-  ): Promise<{ position: number; total: number; estimatedWait: number } | null>;
-
-  /** Check in a patient. */
-  checkInPatient(appointmentId: string): Promise<QueueEntry>;
 
   /** Resolve the clinic's effective queue mode for a date. */
   getEffectiveQueueMode(clinicId: string, date: string): Promise<QueueMode | null>;
