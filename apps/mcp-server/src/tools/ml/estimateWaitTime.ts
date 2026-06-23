@@ -250,7 +250,7 @@ export async function executeMlEstimateWaitTime(
   // Get queue entries to count patients ahead
   const queueEntries = await queueService.getQueueEntries(
     appointment.clinicId,
-    appointment.appointmentDate
+    appointment.appointmentDate.toISOString().slice(0, 10)
   );
   
   // Count patients ahead (waiting or checked in, with lower queue position)
@@ -304,7 +304,7 @@ export async function executeMlEstimateWaitTime(
       patientsAhead,
       status: appointment.status,
       clinicId: appointment.clinicId,
-      appointmentDate: appointment.appointmentDate,
+      appointmentDate: appointment.appointmentDate.toISOString().slice(0, 10),
     },
   };
 }

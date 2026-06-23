@@ -180,14 +180,14 @@ export async function executeQueueGetSchedule(
   const entries = await queueService.getQueueEntries(clinicId, targetDate);
 
   // Map to schedule format
-  const schedule: ScheduleEntry[] = entries.map((entry: { id: string; queuePosition?: number; status: string; scheduledTime?: string; appointmentType: string; patientName?: string; patientPhone?: string; estimatedWaitTime?: number }) => ({
+  const schedule: ScheduleEntry[] = entries.map((entry) => ({
     appointmentId: entry.id,
     queuePosition: entry.queuePosition || null,
     status: entry.status,
     scheduledTime: entry.scheduledTime,
     appointmentType: entry.appointmentType,
-    patientName: entry.patientName,
-    patientPhone: entry.patientPhone,
+    patientName: entry.patient?.fullName,
+    patientPhone: entry.patient?.phoneNumber,
     estimatedWaitTime: entry.estimatedWaitTime,
   }));
 

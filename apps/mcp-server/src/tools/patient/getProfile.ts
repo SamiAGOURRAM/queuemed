@@ -169,7 +169,7 @@ export async function executePatientGetProfile(
       email: patient.email,
       dateOfBirth: patient.dateOfBirth,
       gender: patient.gender,
-      createdAt: patient.createdAt,
+      createdAt: patient.createdAt ?? "",
     },
   };
 }

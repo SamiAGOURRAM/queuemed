@@ -190,7 +190,7 @@ export async function executeQueueGetPosition(
     queuePosition: appointment.queuePosition || null,
     estimatedWaitMinutes: appointment.estimatedWaitTime || null,
     status: appointment.status,
-    appointmentDate: appointment.appointmentDate,
+    appointmentDate: appointment.appointmentDate.toISOString().slice(0, 10),
     scheduledTime: appointment.scheduledTime,
     message,
   };

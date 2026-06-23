@@ -120,32 +120,72 @@ export enum WaitlistStatus {
   CANCELLED = 'cancelled',
 }
 
+export type EstimationMode = 'basic' | 'ml' | 'rule-based' | 'historical-average';
+
+export interface QueueResource {
+  id: string;
+  name: string;
+  resourceType: string;
+}
+
+/**
+ * Canonical queue entry (adopted from the web model). Date fields are real
+ * Date objects — INVARIANT: a QueueEntry is only ever constructed by the
+ * repository mapper from DB rows, never re-hydrated from JSON (Date fields
+ * would arrive as strings and break the queue strategy's `.toISOString()`).
+ */
 export interface QueueEntry {
   id: string;
   clinicId: string;
   patientId: string;
   staffId?: string;
-  appointmentDate: string;
+  appointmentDate: Date;
   scheduledTime?: string;
-  checkInTime?: string;
-  startTime?: string;
-  endTime?: string;
+  queuePosition: number;
+  originalQueuePosition?: number;
   status: AppointmentStatus;
-  queuePosition?: number;
-  appointmentType: string;
-  reasonForVisit?: string;
+  appointmentType: AppointmentType;
+  isWalkIn?: boolean;
+  isPresent: boolean;
+  markedAbsentAt?: Date;
+  returnedAt?: Date;
+  skipCount: number;
+  skipReason?: SkipReason;
+  overrideBy?: string;
+  checkedInAt?: Date;
+  actualEndTime?: Date;
+  billingAmount?: number;
+  currency?: string;
+  paymentStatus?: PaymentStatus;
+  paidAt?: Date;
+  paymentMethod?: string;
+  estimatedDurationMinutes?: number;
   estimatedWaitTime?: number;
-  actualWaitTime?: number;
-  patientName?: string;
-  patientPhone?: string;
+  predictionMode?: EstimationMode;
+  predictionConfidence?: number;
+  predictedStartTime?: Date;
+  etaSource?: EstimationMode;
+  etaUpdatedAt?: Date;
+  createdAt: Date;
+  updatedAt: Date;
+
+  // Smart Queue Logic Fields
+  priorityScore?: number;
+  isGapFiller?: boolean;
+  promotedFromWaitlist?: boolean;
+  queueStatusToken?: string;
+  lateArrivalConverted?: boolean;
+  originalSlotTime?: Date;
+
+  // Relations (optional - populated on demand)
+  patient?: Patient;
+  clinic?: Clinic;
+  resourceId?: string;
+  resource?: QueueResource;
 }
 
-export interface DailyScheduleEntry extends QueueEntry {
-  patient: {
-    fullName: string;
-    phoneNumber?: string;
-  };
-}
+/** A daily-schedule entry is a QueueEntry with the patient relation populated. */
+export type DailyScheduleEntry = QueueEntry;
 
 export interface CallNextPatientDTO {
   clinicId: string;
@@ -192,7 +232,9 @@ export interface Patient {
   dateOfBirth?: string;
   gender?: string;
   city?: string;
-  createdAt: string;
+  // Optional so a QueueEntry.patient relation can carry a partial patient
+  // (id + name) without a full record.
+  createdAt?: string;
   updatedAt?: string;
 }
 

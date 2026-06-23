@@ -183,7 +183,7 @@ export async function executeQueueCallNext(
 
     logger.info("Patient called successfully via @queuemed/core", {
       appointmentId: calledEntry.id,
-      patientName: calledEntry.patientName,
+      patientName: calledEntry.patient?.fullName,
       remainingInQueue,
     });
 
@@ -191,14 +191,14 @@ export async function executeQueueCallNext(
       success: true,
       calledPatient: {
         appointmentId: calledEntry.id,
-        patientName: calledEntry.patientName,
-        patientPhone: calledEntry.patientPhone,
+        patientName: calledEntry.patient?.fullName,
+        patientPhone: calledEntry.patient?.phoneNumber,
         appointmentType: calledEntry.appointmentType,
         queuePosition: calledEntry.queuePosition || null,
         scheduledTime: calledEntry.scheduledTime,
       },
       remainingInQueue,
-      message: `Now serving: ${calledEntry.patientName || "Patient"}. ${remainingInQueue} patient(s) remaining in queue.`,
+      message: `Now serving: ${calledEntry.patient?.fullName || "Patient"}. ${remainingInQueue} patient(s) remaining in queue.`,
     };
   } catch (error) {
     // If no patients in queue, return appropriate message

@@ -9,12 +9,15 @@ import type { ILogger } from '../../ports/logger.js';
 import type { IPatientRepository } from '../../ports/repositories/IPatientRepository.js';
 import {
   AppointmentStatus,
+  AppointmentType,
   PatientSource,
   ConsentGivenBy,
   type Patient,
   type PatientProfile,
   type QueueEntry,
   type WalkInPatient,
+  type SkipReason,
+  type PaymentStatus,
 } from '../../types.js';
 
 export class PatientRepository extends BaseRepository implements IPatientRepository {
@@ -221,15 +224,35 @@ export class PatientRepository extends BaseRepository implements IPatientReposit
         patient_id,
         staff_id,
         appointment_date,
+        scheduled_time,
         time_slot,
         checked_in_at,
         actual_end_time,
         status,
         queue_position,
+        original_queue_position,
         appointment_type,
         reason_for_visit,
+        is_present,
+        is_walk_in,
+        skip_count,
+        skip_reason,
+        marked_absent_at,
+        returned_at,
+        priority_score,
+        billing_amount,
+        currency,
+        payment_status,
+        paid_at,
+        payment_method,
+        estimated_duration,
         predicted_wait_time,
-        actual_duration,
+        prediction_confidence,
+        predicted_start_time,
+        last_prediction_update,
+        queue_status_token,
+        created_at,
+        updated_at,
         clinics (
           name,
           specialty
@@ -335,21 +358,42 @@ export class PatientRepository extends BaseRepository implements IPatientReposit
    * Map database row to QueueEntry
    */
   private mapToQueueEntry(row: Record<string, unknown>): QueueEntry {
+    const apptDate = row.appointment_date as string | undefined;
+    const toDate = (v: unknown): Date | undefined => (v ? new Date(v as string) : undefined);
+
     return {
       id: row.id as string,
       clinicId: row.clinic_id as string,
-      patientId: row.patient_id as string,
-      staffId: row.staff_id as string | undefined,
-      appointmentDate: row.appointment_date as string,
-      scheduledTime: row.time_slot as string | undefined,
-      checkInTime: row.checked_in_at as string | undefined,
-      endTime: row.actual_end_time as string | undefined,
-      status: row.status as QueueEntry['status'],
-      queuePosition: row.queue_position as number | undefined,
-      appointmentType: row.appointment_type as string,
-      reasonForVisit: row.reason_for_visit as string | undefined,
-      estimatedWaitTime: row.predicted_wait_time as number | undefined,
-      actualWaitTime: row.actual_duration as number | undefined
+      patientId: (row.patient_id as string) ?? '',
+      staffId: (row.staff_id as string) ?? undefined,
+      appointmentDate: apptDate ? new Date(`${apptDate}T00:00:00.000Z`) : new Date(),
+      scheduledTime: (row.scheduled_time as string) ?? (row.time_slot as string) ?? undefined,
+      queuePosition: (row.queue_position as number) ?? 0,
+      originalQueuePosition: (row.original_queue_position as number) ?? undefined,
+      status: (row.status as AppointmentStatus) ?? AppointmentStatus.SCHEDULED,
+      appointmentType: (row.appointment_type as AppointmentType) ?? AppointmentType.CONSULTATION,
+      isWalkIn: (row.is_walk_in as boolean) ?? false,
+      isPresent: (row.is_present as boolean) ?? true,
+      skipCount: (row.skip_count as number) ?? 0,
+      skipReason: (row.skip_reason as SkipReason) ?? undefined,
+      markedAbsentAt: toDate(row.marked_absent_at),
+      returnedAt: toDate(row.returned_at),
+      checkedInAt: toDate(row.checked_in_at),
+      actualEndTime: toDate(row.actual_end_time),
+      billingAmount: typeof row.billing_amount === 'number' ? row.billing_amount : undefined,
+      currency: (row.currency as string) ?? undefined,
+      paymentStatus: (row.payment_status as PaymentStatus) ?? undefined,
+      paidAt: toDate(row.paid_at),
+      paymentMethod: (row.payment_method as string) ?? undefined,
+      estimatedDurationMinutes: (row.estimated_duration as number) ?? undefined,
+      estimatedWaitTime: typeof row.predicted_wait_time === 'number' ? row.predicted_wait_time : undefined,
+      predictionConfidence: (row.prediction_confidence as number) ?? undefined,
+      predictedStartTime: toDate(row.predicted_start_time),
+      etaUpdatedAt: toDate(row.last_prediction_update),
+      priorityScore: (row.priority_score as number) ?? undefined,
+      queueStatusToken: (row.queue_status_token as string) ?? undefined,
+      createdAt: toDate(row.created_at) ?? new Date(),
+      updatedAt: toDate(row.updated_at) ?? new Date(),
     };
   }
 }

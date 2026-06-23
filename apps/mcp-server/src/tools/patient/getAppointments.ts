@@ -242,10 +242,10 @@ export async function executePatientGetAppointments(
   return {
     success: true,
     patientId,
-    appointments: appointments.map((apt: { id: string; clinicId: string; appointmentDate: string; scheduledTime?: string; status: string; appointmentType: string; queuePosition?: number; estimatedWaitTime?: number }) => ({
+    appointments: appointments.map((apt) => ({
       id: apt.id,
       clinicId: apt.clinicId,
-      appointmentDate: apt.appointmentDate,
+      appointmentDate: apt.appointmentDate.toISOString().slice(0, 10),
       scheduledTime: apt.scheduledTime,
       status: apt.status,
       appointmentType: apt.appointmentType,
