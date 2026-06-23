@@ -90,6 +90,17 @@ Track-1 plan: `.claude/PRPs/plans/queue-normalization-track1.plan.md` (phased: m
 | 5 | Reads/util | `getPatientAppointments`, `getClinicBookedSlots`, etc. (only those not already in core); web delegates | pending | — |
 | 6 | Verify | Parity gate passes all phases; `tsc` core+web+mcp green; suites pass; 0 FIXMEs; web `QueueService` is a thin facade | pending | 2,3,4,5 |
 
+## Track-1 Build Status (plan: queue-normalization-track1.plan.md)
+Implemented phase-by-phase, each committed green (core/mcp/web typecheck + tests):
+- **Phase 1 ✅ Vocabulary** (`8fb710c`): QueueMode→enum, AppointmentType enum + rename core config to AppointmentTypeConfig, add PaymentStatus/SkipReason/WaitlistStatus.
+- **Phase 2 ✅ Rich model** (`503a8ce`): adopt web's rich Date-based QueueEntry as canonical + EstimationMode/QueueResource; rebuild both core mappers; migrate MCP consumers (patientName→patient?.fullName, format Date appointmentDate). Discovered consumers resolve `@queuemed/core` via `dist`, so core must be built before mcp/web typecheck.
+- **Phase 3 ✅ Strategy** (`c4a134b`): port QueueStrategy (+ test) into core verbatim.
+- **Phase 4 ⏭️ getDailySchedule**: SKIPPED — the phantom `get_daily_schedule` method has no live caller (queue_getSchedule uses getQueueEntries), so callNext was composed from getQueueEntries + the real get_queue_mode_for_date RPC instead, avoiding the RPC-JSON-shape risk. getDailySchedule stays dead-FIXME'd.
+- **Phase 5 ✅ callNextPatient** (`7f9a7ae`): real, parity-faithful — strategy + presence guard + concurrency guard + audit + event, via the real assign_resource_and_call_patient RPC. **The broken queue_callNext agent tool is fixed.** call_next_patient FIXME removed (3 dead-method FIXMEs remain for Track 2).
+- **Phase 6 ⏸️ DEFERRED — web delegates + kill web's QueueModels copy.** This is XL and UI-regression-risky, NOT a quick finish: it requires porting all of web's 589-line QueueModels (many types core lacks) to core AND core's callNextPatient fully matching web's richer version (staff-scope guard, resource assignment, grace period) before web can safely delegate. It changes the working UI's behavior, so it needs the parity baseline + full model port — effectively the start of Track 2. **Primary Track-1 goal (fix the agent tool + unify the model + run the same strategy/presence logic) is achieved without it.**
+
+**Remaining for true UI↔agent parity:** web's QueueService still has its own callNextPatient (with scope/resource/grace) — agent and UI run the same *strategy* but not yet byte-identical orchestration. Closing that = Phase 6 (Track 2). Also pending: a live `queue_callNext` verification against a real DB (unit/type green; not run end-to-end here).
+
 ## Phase 0 Findings (complete)
 **Caller inventory.** Web `QueueService` is consumed via the `useQueueService` hook (most mutations: create/callNext/callSpecific/markAbsent/markReturned/resolveAbsent/complete/reorder/checkIn/markPresent/markNotPresent) and direct `new QueueService()` in 5 spots: `BookAppointmentDialog` (reorder), `EnhancedQueueManager` (breaks + getDailySchedule), `ClinicCalendar`/`ClinicSettings` (getDailySchedule), `ClinicAppointmentDetails` (getQueueEntry). → Method signatures must be preserved so the hook + 5 components are untouched by delegation.
 
