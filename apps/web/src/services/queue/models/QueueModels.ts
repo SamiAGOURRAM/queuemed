@@ -3,6 +3,11 @@
  * Represents the core business entities for queue management
  */
 
+// The presence-lifecycle contract is owned by @queuemed/core (the SSOT shared
+// with the AI agent). Re-export from core so web has a single definition — these
+// were duplicated here before the lifecycle moved to core.
+export type { MarkAbsentDTO, ResolveAbsentDTO, AbsentPatient } from '@queuemed/core';
+
 // ============================================
 // ENUMS & TYPES (matching database schema)
 // ============================================
@@ -192,24 +197,6 @@ export interface WaitlistEntry {
   createdAt: Date;
   updatedAt: Date;
   notes?: string;
-}
-
-/**
- * Absent Patient Record
- */
-export interface AbsentPatient {
-  id: string;
-  appointmentId: string;
-  clinicId: string;
-  patientId: string;
-  markedAbsentAt: Date;
-  returnedAt?: Date;
-  newPosition?: number;
-  notificationSent: boolean;
-  gracePeriodEndsAt?: Date;
-  autoCancelled: boolean;
-  createdAt: Date;
-  updatedAt: Date;
 }
 
 /**
@@ -460,24 +447,6 @@ export interface UpdateAppointmentPaymentDTO {
   paidAt?: string | null;
   billingAmount?: number;
   currency?: string;
-}
-
-/**
- * DTO for marking patient absent
- */
-export interface MarkAbsentDTO {
-  appointmentId: string;
-  performedBy: string;
-  reason?: string;
-  gracePeriodMinutes?: number; // Default: 15 minutes
-  allowedStaffIds?: string[];
-}
-
-export interface ResolveAbsentDTO {
-  appointmentId: string;
-  performedBy: string;
-  resolution: 'rebooked' | 'waitlist';
-  allowedStaffIds?: string[];
 }
 
 /**

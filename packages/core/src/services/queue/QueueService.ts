@@ -9,9 +9,12 @@ import {
   AppointmentStatus,
   QueueActionType,
   QueueMode,
+  SkipReason,
   type QueueEntry,
   type CallNextPatientDTO,
   type ReorderQueueDTO,
+  type MarkAbsentDTO,
+  type ResolveAbsentDTO,
 } from '../../types.js';
 import { NotFoundError, BusinessRuleError, ConflictError, ValidationError } from '../../errors.js';
 import { QueueStrategyFactory } from './strategies/QueueStrategy.js';
@@ -263,6 +266,334 @@ export class QueueService extends BaseService {
         previousPosition,
         newPosition: dto.newPosition,
       });
+      return updated;
+    });
+  }
+
+  // ==========================================================================
+  // PRESENCE / ABSENCE LIFECYCLE
+  // SSOT for the presence rules shared by the web UI and the AI agent. Ported
+  // from the web QueueService verbatim (same guards, transitions, and audit) so
+  // both consumers enforce identical behavior. Web's QueueService delegates here.
+  // ==========================================================================
+
+  /**
+   * Mark a patient as physically present (ready to be called). Distinct from
+   * check-in: staff manually mark patients present when they arrive.
+   */
+  async markPatientPresent(
+    appointmentId: string,
+    performedBy: string,
+    allowedStaffIds?: string[]
+  ): Promise<QueueEntry> {
+    return this.executeWithLogging('markPatientPresent', {
+      service: 'QueueService',
+      useCase: 'queue::markPresent',
+      appointmentId,
+      performedBy,
+    }, async () => {
+      const entry = await this.repository.getQueueEntry(appointmentId);
+      if (!entry) {
+        throw new NotFoundError('Appointment', appointmentId);
+      }
+      this.assertEntryWithinStaffScope(entry, allowedStaffIds);
+
+      if (entry.status === AppointmentStatus.COMPLETED || entry.status === AppointmentStatus.CANCELLED) {
+        throw new BusinessRuleError(
+          'Cannot mark completed or cancelled appointment as present',
+          'invalid_status_for_present'
+        );
+      }
+
+      const updated = await this.repository.updateQueueEntry(entry.id, {
+        isPresent: true,
+        // If scheduled, become 'waiting' when marked present.
+        status: entry.status === AppointmentStatus.SCHEDULED ? AppointmentStatus.WAITING : entry.status,
+      });
+
+      await this.repository.createQueueOverride({
+        clinicId: entry.clinicId,
+        appointmentId: entry.id,
+        action: QueueActionType.PRIORITY_BOOST,
+        performedBy,
+        reason: 'Patient marked as present',
+        previousPosition: entry.queuePosition,
+        newPosition: entry.queuePosition,
+      });
+
+      this.logger.info('Patient marked as present', { appointmentId });
+      return updated;
+    });
+  }
+
+  /**
+   * Mark a patient as not physically present.
+   */
+  async markPatientNotPresent(
+    appointmentId: string,
+    performedBy: string,
+    allowedStaffIds?: string[]
+  ): Promise<QueueEntry> {
+    return this.executeWithLogging('markPatientNotPresent', {
+      service: 'QueueService',
+      useCase: 'queue::markNotPresent',
+      appointmentId,
+      performedBy,
+    }, async () => {
+      const entry = await this.repository.getQueueEntry(appointmentId);
+      if (!entry) {
+        throw new NotFoundError('Appointment', appointmentId);
+      }
+      this.assertEntryWithinStaffScope(entry, allowedStaffIds);
+
+      if (entry.status === AppointmentStatus.IN_PROGRESS) {
+        throw new BusinessRuleError(
+          'Cannot mark in-progress appointment as not present',
+          'invalid_status_for_not_present'
+        );
+      }
+
+      const updated = await this.repository.updateQueueEntry(entry.id, { isPresent: false });
+      this.logger.info('Patient marked as not present', { appointmentId });
+      return updated;
+    });
+  }
+
+  /**
+   * Mark a patient as absent: flips presence, records an `absent_patients`
+   * record with a grace period, audits the action, and emits an event.
+   */
+  async markPatientAbsent(dto: MarkAbsentDTO): Promise<QueueEntry> {
+    return this.executeWithLogging('markPatientAbsent', {
+      service: 'QueueService',
+      useCase: 'queue::markAbsent',
+      appointmentId: dto.appointmentId,
+      performedBy: dto.performedBy,
+    }, async () => {
+      const entry = await this.repository.getQueueEntry(dto.appointmentId);
+      if (!entry) {
+        throw new NotFoundError('Appointment', dto.appointmentId);
+      }
+      this.assertEntryWithinStaffScope(entry, dto.allowedStaffIds);
+
+      if (entry.status === AppointmentStatus.COMPLETED) {
+        throw new BusinessRuleError('Cannot mark completed appointment as absent', 'invalid_status_for_absent');
+      }
+      if (entry.markedAbsentAt && !entry.returnedAt) {
+        throw new ConflictError('Patient is already marked as absent');
+      }
+
+      const updated = await this.repository.updateQueueEntry(entry.id, {
+        isPresent: false,
+        skipReason: SkipReason.PATIENT_ABSENT,
+        markedAbsentAt: new Date().toISOString(),
+      });
+
+      const gracePeriodEndsAt = new Date();
+      gracePeriodEndsAt.setMinutes(gracePeriodEndsAt.getMinutes() + (dto.gracePeriodMinutes || 15));
+
+      await this.repository.createAbsentPatient(
+        entry.id,
+        entry.clinicId,
+        entry.patientId,
+        gracePeriodEndsAt
+      );
+      await this.repository.createQueueOverride({
+        clinicId: entry.clinicId,
+        appointmentId: entry.id,
+        action: QueueActionType.MARK_ABSENT,
+        performedBy: dto.performedBy,
+        reason: dto.reason,
+        previousPosition: entry.queuePosition,
+      });
+
+      await this.eventBus.publish({
+        eventId: this.eventBus.generateEventId(),
+        eventType: 'queue.patient_marked_absent',
+        timestamp: new Date(),
+        clinicId: entry.clinicId,
+        userId: dto.performedBy,
+        payload: {
+          appointmentId: entry.id,
+          patientId: entry.patientId,
+          gracePeriodEndsAt: gracePeriodEndsAt.toISOString(),
+        },
+      });
+
+      this.logger.info('Patient marked as absent', { appointmentId: entry.id });
+      return updated;
+    });
+  }
+
+  /**
+   * Mark an absent patient as returned: re-appends to the queue at the next
+   * position, clears the skip reason, audits, and emits an event.
+   */
+  async markPatientReturned(
+    appointmentId: string,
+    performedBy: string,
+    allowedStaffIds?: string[]
+  ): Promise<QueueEntry> {
+    return this.executeWithLogging('markPatientReturned', {
+      service: 'QueueService',
+      useCase: 'queue::markReturned',
+      appointmentId,
+      performedBy,
+    }, async () => {
+      const entry = await this.repository.getQueueEntry(appointmentId);
+      if (!entry) {
+        throw new NotFoundError('Appointment', appointmentId);
+      }
+      this.assertEntryWithinStaffScope(entry, allowedStaffIds);
+
+      if (!entry.markedAbsentAt || entry.returnedAt) {
+        throw new BusinessRuleError(
+          'Patient was not marked as absent or has already returned.',
+          'not_absent'
+        );
+      }
+
+      const newPosition = await this.repository.getNextQueuePosition(entry.clinicId, entry.appointmentDate);
+
+      const updated = await this.repository.updateQueueEntry(entry.id, {
+        queuePosition: newPosition,
+        isPresent: true,
+        status: AppointmentStatus.WAITING,
+        skipReason: null, // Clear the skip reason
+        returnedAt: new Date().toISOString(),
+      });
+
+      await this.repository.markAbsentPatientReturned(appointmentId, newPosition);
+      await this.repository.createQueueOverride({
+        clinicId: entry.clinicId,
+        appointmentId: entry.id,
+        action: QueueActionType.LATE_ARRIVAL,
+        performedBy,
+        reason: 'Patient returned after being marked absent',
+        previousPosition: entry.queuePosition,
+        newPosition,
+      });
+
+      await this.eventBus.publish({
+        eventId: this.eventBus.generateEventId(),
+        eventType: 'queue.patient_returned',
+        timestamp: new Date(),
+        clinicId: entry.clinicId,
+        userId: performedBy,
+        payload: {
+          appointmentId: entry.id,
+          patientId: entry.patientId,
+          newPosition,
+        },
+      });
+
+      this.logger.info('Patient marked as returned', { appointmentId, newPosition });
+      return updated;
+    });
+  }
+
+  /**
+   * Resolve an absent appointment (rebook vs waitlist): closes the absent
+   * record and cancels the original appointment so it can be rebooked fresh.
+   */
+  async resolveAbsentAppointment(dto: ResolveAbsentDTO): Promise<QueueEntry> {
+    return this.executeWithLogging('resolveAbsentAppointment', {
+      service: 'QueueService',
+      useCase: 'queue::resolveAbsent',
+      appointmentId: dto.appointmentId,
+      performedBy: dto.performedBy,
+    }, async () => {
+      const entry = await this.repository.getQueueEntry(dto.appointmentId);
+      if (!entry) {
+        throw new NotFoundError('Appointment', dto.appointmentId);
+      }
+      this.assertEntryWithinStaffScope(entry, dto.allowedStaffIds);
+
+      if (entry.skipReason !== SkipReason.PATIENT_ABSENT) {
+        throw new BusinessRuleError('Only absent appointments can be resolved.', 'not_absent');
+      }
+
+      // Close the absent record; the actual rebooking is handled separately
+      // (like a walk-in) so no queue override is needed here.
+      await this.repository.resolveAbsentPatientRecord(entry.id, dto.resolution);
+
+      const nowIso = new Date().toISOString();
+      const updated = await this.repository.updateQueueEntry(entry.id, {
+        status: AppointmentStatus.CANCELLED,
+        skipReason: SkipReason.PATIENT_ABSENT,
+        returnedAt: nowIso,
+        isPresent: false,
+      });
+
+      this.logger.info('Absent appointment resolved — patient can be rebooked', {
+        appointmentId: entry.id,
+        resolution: dto.resolution,
+      });
+      return updated;
+    });
+  }
+
+  /**
+   * Auto-transition an absent appointment to NO_SHOW after grace-period expiry.
+   * Returns null when no transition is needed (already finalized or returned).
+   */
+  async autoMarkNoShow(
+    appointmentId: string,
+    performedBy = 'system_no_show_detector'
+  ): Promise<QueueEntry | null> {
+    return this.executeWithLogging('autoMarkNoShow', {
+      service: 'QueueService',
+      useCase: 'queue::autoNoShow',
+      appointmentId,
+      performedBy,
+    }, async () => {
+      const entry = await this.repository.getQueueEntry(appointmentId);
+      if (!entry) {
+        throw new NotFoundError('Appointment', appointmentId);
+      }
+
+      if (
+        entry.returnedAt ||
+        entry.status === AppointmentStatus.IN_PROGRESS ||
+        entry.status === AppointmentStatus.NO_SHOW ||
+        entry.status === AppointmentStatus.COMPLETED ||
+        entry.status === AppointmentStatus.CANCELLED
+      ) {
+        this.logger.debug('Skipping auto no-show: appointment already finalized', {
+          appointmentId,
+          status: entry.status,
+        });
+        return null;
+      }
+
+      const previousStatus = entry.status;
+      const nowIso = new Date().toISOString();
+
+      const updated = await this.repository.updateQueueEntry(entry.id, {
+        status: AppointmentStatus.NO_SHOW,
+        isPresent: false,
+        skipReason: SkipReason.PATIENT_ABSENT,
+        returnedAt: nowIso,
+      });
+
+      await this.repository.markAbsentPatientAutoCancelled(entry.id);
+
+      await this.eventBus.publish({
+        eventId: this.eventBus.generateEventId(),
+        eventType: 'queue.appointment_status_changed',
+        timestamp: new Date(),
+        clinicId: entry.clinicId,
+        userId: performedBy,
+        payload: {
+          appointmentId: entry.id,
+          patientId: entry.patientId,
+          previousStatus,
+          newStatus: AppointmentStatus.NO_SHOW,
+          performedBy,
+        },
+      });
+
+      this.logger.info('Appointment auto-marked as no-show', { appointmentId, previousStatus });
       return updated;
     });
   }

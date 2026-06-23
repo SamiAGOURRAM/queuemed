@@ -10,6 +10,8 @@ import type {
   QueueMode,
   AppointmentStatus,
   QueueActionType,
+  UpdateQueueEntryDTO,
+  AbsentPatient,
 } from '../../types.js';
 
 /** Audit-trail record for a manual queue action (e.g. reorder). */
@@ -41,6 +43,32 @@ export interface IQueueRepository {
 
   /** Set an appointment's queue position (manual reorder). */
   updateQueuePosition(appointmentId: string, newPosition: number): Promise<QueueEntry>;
+
+  /** Partially update an appointment's queue-state columns (presence lifecycle). */
+  updateQueueEntry(appointmentId: string, dto: UpdateQueueEntryDTO): Promise<QueueEntry>;
+
+  /** Next free queue position for a clinic on a date (max position + 1). */
+  getNextQueuePosition(clinicId: string, date: Date): Promise<number>;
+
+  /** Insert an `absent_patients` record when a patient is marked absent. */
+  createAbsentPatient(
+    appointmentId: string,
+    clinicId: string,
+    patientId: string | null,
+    gracePeriodEndsAt?: Date,
+  ): Promise<AbsentPatient>;
+
+  /** Mark the active absent record as returned, recording the new queue position. */
+  markAbsentPatientReturned(appointmentId: string, newPosition: number): Promise<void>;
+
+  /** Resolve the active absent record (rebooked vs waitlist). */
+  resolveAbsentPatientRecord(
+    appointmentId: string,
+    resolution: 'rebooked' | 'waitlist',
+  ): Promise<void>;
+
+  /** Mark the active absent record auto-cancelled after grace expiry. Returns false if no active record. */
+  markAbsentPatientAutoCancelled(appointmentId: string): Promise<boolean>;
 
   /** Record a manual queue action in the `queue_overrides` audit trail. */
   createQueueOverride(input: QueueOverrideInput): Promise<void>;

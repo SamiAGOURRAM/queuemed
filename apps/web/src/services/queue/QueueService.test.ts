@@ -20,7 +20,6 @@ import {
   AppointmentType,
   QueueActionType,
   QueueMode,
-  SkipReason,
   type QueueEntry,
   type CreateQueueEntryDTO,
   type MarkAbsentDTO,
@@ -39,12 +38,28 @@ vi.mock('../ml/MlApiClient', () => ({
   },
 }));
 
-// reorderQueue now delegates business rules to @queuemed/core (the SSOT shared
-// with the AI agent). Stub the core container so web tests cover only the web
-// responsibility: delegating, and re-publishing the UI event on an actual change.
+// reorderQueue + the presence/absence lifecycle now delegate business rules to
+// @queuemed/core (the SSOT shared with the AI agent). Stub the core container so
+// web tests cover only the web responsibility: delegating with identical args.
 const coreReorderMock = vi.hoisted(() => vi.fn());
+const coreMarkPresentMock = vi.hoisted(() => vi.fn());
+const coreMarkNotPresentMock = vi.hoisted(() => vi.fn());
+const coreMarkAbsentMock = vi.hoisted(() => vi.fn());
+const coreMarkReturnedMock = vi.hoisted(() => vi.fn());
+const coreResolveAbsentMock = vi.hoisted(() => vi.fn());
+const coreAutoNoShowMock = vi.hoisted(() => vi.fn());
 vi.mock('@queuemed/core', () => ({
-  createServiceContainer: () => ({ queue: { reorderQueue: coreReorderMock } }),
+  createServiceContainer: () => ({
+    queue: {
+      reorderQueue: coreReorderMock,
+      markPatientPresent: coreMarkPresentMock,
+      markPatientNotPresent: coreMarkNotPresentMock,
+      markPatientAbsent: coreMarkAbsentMock,
+      markPatientReturned: coreMarkReturnedMock,
+      resolveAbsentAppointment: coreResolveAbsentMock,
+      autoMarkNoShow: coreAutoNoShowMock,
+    },
+  }),
 }));
 
 describe('QueueService', () => {
@@ -604,173 +619,57 @@ describe('QueueService', () => {
     });
   });
 
+  // The presence/absence lifecycle now lives in @queuemed/core (the SSOT). Web's
+  // QueueService is a thin delegate, so these tests assert the delegation only;
+  // the business rules (guards/transitions/audit/events) are covered by core's
+  // QueueService.presence.test.ts.
   describe('markPatientAbsent', () => {
-    it('should mark patient as absent successfully', async () => {
+    it('delegates to core with the dto', async () => {
       const dto: MarkAbsentDTO = {
         appointmentId: 'app-123',
         performedBy: 'user-123',
         reason: 'Patient not responding',
         gracePeriodMinutes: 15,
       };
-
-      const mockEntry = createMockQueueEntry({
-        id: dto.appointmentId,
-        status: AppointmentStatus.WAITING,
-        isPresent: true,
-      });
-
-      mockRepository.getQueueEntryById = vi.fn().mockResolvedValue(mockEntry);
-      mockRepository.updateQueueEntry = vi.fn().mockResolvedValue({
-        ...mockEntry,
-        isPresent: false,
-        skipReason: SkipReason.PATIENT_ABSENT,
-        markedAbsentAt: new Date(),
-      });
-      mockRepository.createAbsentPatient = vi.fn().mockResolvedValue(undefined);
-      mockRepository.createQueueOverride = vi.fn().mockResolvedValue(undefined);
-      vi.mocked(eventBus.publish).mockResolvedValue(undefined);
+      const expected = createMockQueueEntry({ id: dto.appointmentId, isPresent: false });
+      coreMarkAbsentMock.mockResolvedValue(expected);
 
       const result = await service.markPatientAbsent(dto);
 
-      expect(result.isPresent).toBe(false);
-      expect(mockRepository.createAbsentPatient).toHaveBeenCalledWith(
-        'app-123',
-        mockEntry.clinicId,
-        mockEntry.patientId,
-        dto.performedBy,
-        dto.reason,
-        expect.any(Date)
-      );
-      expect(mockRepository.createQueueOverride).toHaveBeenCalled();
-      expect(eventBus.publish).toHaveBeenCalled();
-    });
-
-    it('should throw BusinessRuleError for completed appointment', async () => {
-      const dto: MarkAbsentDTO = {
-        appointmentId: 'app-123',
-        performedBy: 'user-123',
-      };
-
-      const mockEntry = createMockQueueEntry({
-        id: dto.appointmentId,
-        status: AppointmentStatus.COMPLETED,
-      });
-
-      mockRepository.getQueueEntryById = vi.fn().mockResolvedValue(mockEntry);
-
-      await expect(service.markPatientAbsent(dto)).rejects.toThrow(BusinessRuleError);
-    });
-
-    it('should throw ConflictError if already marked absent', async () => {
-      const dto: MarkAbsentDTO = {
-        appointmentId: 'app-123',
-        performedBy: 'user-123',
-      };
-
-      const mockEntry = createMockQueueEntry({
-        id: dto.appointmentId,
-        markedAbsentAt: new Date(),
-        returnedAt: undefined,
-      });
-
-      mockRepository.getQueueEntryById = vi.fn().mockResolvedValue(mockEntry);
-
-      await expect(service.markPatientAbsent(dto)).rejects.toThrow(ConflictError);
+      expect(coreMarkAbsentMock).toHaveBeenCalledWith(dto);
+      expect(result).toBe(expected);
     });
   });
 
   describe('markPatientReturned', () => {
-    it('should mark patient as returned successfully', async () => {
-      const appointmentId = 'app-123';
-      const performedBy = 'user-123';
-      const newPosition = 5;
+    it('delegates to core with appointmentId/performedBy/scope', async () => {
+      const expected = createMockQueueEntry({ id: 'app-123', isPresent: true });
+      coreMarkReturnedMock.mockResolvedValue(expected);
 
-      const mockEntry = createMockQueueEntry({
-        id: appointmentId,
-        markedAbsentAt: new Date(Date.now() - 600000), // 10 minutes ago
-        returnedAt: undefined,
-        isPresent: false,
-      });
+      const result = await service.markPatientReturned('app-123', 'user-123');
 
-      mockRepository.getQueueEntryById = vi.fn().mockResolvedValue(mockEntry);
-      mockRepository.getNextQueuePosition = vi.fn().mockResolvedValue(newPosition);
-      mockRepository.updateQueueEntry = vi.fn().mockResolvedValue({
-        ...mockEntry,
-        queuePosition: newPosition,
-        isPresent: true,
-        status: AppointmentStatus.WAITING,
-        returnedAt: new Date(),
-      });
-      mockRepository.markPatientReturned = vi.fn().mockResolvedValue(undefined);
-      mockRepository.createQueueOverride = vi.fn().mockResolvedValue(undefined);
-      vi.mocked(eventBus.publish).mockResolvedValue(undefined);
-
-      const result = await service.markPatientReturned(appointmentId, performedBy);
-
-      expect(result.isPresent).toBe(true);
-      expect(result.queuePosition).toBe(newPosition);
-      expect(mockRepository.createQueueOverride).toHaveBeenCalled();
-      expect(eventBus.publish).toHaveBeenCalled();
-    });
-
-    it('should throw BusinessRuleError if not marked absent', async () => {
-      const appointmentId = 'app-123';
-      const mockEntry = createMockQueueEntry({
-        id: appointmentId,
-        markedAbsentAt: undefined,
-      });
-
-      mockRepository.getQueueEntryById = vi.fn().mockResolvedValue(mockEntry);
-
-      await expect(service.markPatientReturned(appointmentId, 'user-123')).rejects.toThrow(
-        BusinessRuleError
-      );
+      expect(coreMarkReturnedMock).toHaveBeenCalledWith('app-123', 'user-123', undefined);
+      expect(result).toBe(expected);
     });
   });
 
   describe('autoMarkNoShow', () => {
-    it('should auto-transition absent appointment to no-show', async () => {
-      const appointmentId = 'app-123';
-      const existingEntry = createMockQueueEntry({
-        id: appointmentId,
-        status: AppointmentStatus.WAITING,
-        isPresent: false,
-        markedAbsentAt: new Date(Date.now() - 20 * 60 * 1000),
-      });
-      const updatedEntry = createMockQueueEntry({
-        ...existingEntry,
-        status: AppointmentStatus.NO_SHOW,
-        returnedAt: new Date(),
-      });
+    it('delegates to core with the default system actor', async () => {
+      const expected = createMockQueueEntry({ id: 'app-123', status: AppointmentStatus.NO_SHOW });
+      coreAutoNoShowMock.mockResolvedValue(expected);
 
-      mockRepository.getQueueEntryById = vi.fn().mockResolvedValue(existingEntry);
-      mockRepository.updateQueueEntry = vi.fn().mockResolvedValue(updatedEntry);
-      mockRepository.markAbsentPatientAutoCancelled = vi.fn().mockResolvedValue(undefined);
-      vi.mocked(eventBus.publish).mockResolvedValue(undefined);
+      const result = await service.autoMarkNoShow('app-123');
 
-      const result = await service.autoMarkNoShow(appointmentId);
-
+      expect(coreAutoNoShowMock).toHaveBeenCalledWith('app-123', 'system_no_show_detector');
       expect(result?.status).toBe(AppointmentStatus.NO_SHOW);
-      expect(mockRepository.updateQueueEntry).toHaveBeenCalled();
-      expect(mockRepository.markAbsentPatientAutoCancelled).toHaveBeenCalledWith(appointmentId);
-      expect(eventBus.publish).toHaveBeenCalled();
     });
 
-    it('should return null when appointment is already finalized', async () => {
-      const appointmentId = 'app-123';
-      const existingEntry = createMockQueueEntry({
-        id: appointmentId,
-        status: AppointmentStatus.COMPLETED,
-      });
+    it('passes through a null result (no transition needed)', async () => {
+      coreAutoNoShowMock.mockResolvedValue(null);
 
-      mockRepository.getQueueEntryById = vi.fn().mockResolvedValue(existingEntry);
-
-      const result = await service.autoMarkNoShow(appointmentId);
+      const result = await service.autoMarkNoShow('app-123');
 
       expect(result).toBeNull();
-      expect(mockRepository.updateQueueEntry).not.toHaveBeenCalled();
-      expect(mockRepository.markAbsentPatientAutoCancelled).not.toHaveBeenCalled();
-      expect(eventBus.publish).not.toHaveBeenCalled();
     });
   });
 

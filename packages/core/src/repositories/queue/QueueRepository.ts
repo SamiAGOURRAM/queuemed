@@ -14,8 +14,13 @@ import {
   type QueueEntry,
   type SkipReason,
   type PaymentStatus,
+  type UpdateQueueEntryDTO,
+  type AbsentPatient,
 } from '../../types.js';
-import { NotFoundError } from '../../errors.js';
+import { NotFoundError, ValidationError } from '../../errors.js';
+
+type AppointmentUpdate = Database['public']['Tables']['appointments']['Update'];
+type AbsentPatientRow = Database['public']['Tables']['absent_patients']['Row'];
 
 export class QueueRepository extends BaseRepository implements IQueueRepository {
   constructor(client: SupabaseClient<Database>, logger: ILogger) {
@@ -296,6 +301,163 @@ export class QueueRepository extends BaseRepository implements IQueueRepository 
   }
 
   /**
+   * Partially update an appointment's queue-state columns (presence lifecycle).
+   * Only provided fields are written; `null` explicitly clears a column. Updates
+   * without a `select` (RLS-safe), then re-fetches the mapped entry.
+   */
+  async updateQueueEntry(appointmentId: string, dto: UpdateQueueEntryDTO): Promise<QueueEntry> {
+    const updateObj: AppointmentUpdate = { updated_at: new Date().toISOString() };
+    if (dto.status !== undefined) updateObj.status = dto.status;
+    if (dto.queuePosition !== undefined) updateObj.queue_position = dto.queuePosition;
+    if (dto.isPresent !== undefined) updateObj.is_present = dto.isPresent;
+    if (dto.skipReason !== undefined) updateObj.skip_reason = dto.skipReason;
+    if (dto.markedAbsentAt !== undefined) updateObj.marked_absent_at = dto.markedAbsentAt;
+    if (dto.returnedAt !== undefined) updateObj.returned_at = dto.returnedAt;
+
+    const { error } = await this.client
+      .from('appointments')
+      .update(updateObj)
+      .eq('id', appointmentId);
+
+    if (error) {
+      this.logError('Failed to update queue entry', new Error(error.message), { appointmentId });
+      throw error;
+    }
+
+    const entry = await this.getQueueEntry(appointmentId);
+    if (!entry) {
+      throw new NotFoundError('Appointment', appointmentId);
+    }
+    return entry;
+  }
+
+  /**
+   * Next available queue position for a clinic on a date (max position + 1).
+   */
+  async getNextQueuePosition(clinicId: string, date: Date): Promise<number> {
+    const dateStr = date.toISOString().split('T')[0];
+    const { data, error } = await this.client
+      .from('appointments')
+      .select('queue_position')
+      .eq('clinic_id', clinicId)
+      .eq('appointment_date', dateStr)
+      .order('queue_position', { ascending: false })
+      .limit(1)
+      .maybeSingle();
+
+    if (error) {
+      this.logError('Failed to get next queue position', new Error(error.message), { clinicId, date: dateStr });
+      throw error;
+    }
+
+    return data?.queue_position ? data.queue_position + 1 : 1;
+  }
+
+  /**
+   * Insert an `absent_patients` record. `performedBy`/`reason` are recorded on
+   * the `queue_overrides` audit row by the service — the absent record itself
+   * has no such columns, so they are intentionally not carried here.
+   */
+  async createAbsentPatient(
+    appointmentId: string,
+    clinicId: string,
+    patientId: string | null,
+    gracePeriodEndsAt?: Date,
+  ): Promise<AbsentPatient> {
+    if (!patientId) {
+      throw new ValidationError('Patient ID is required to mark an absence');
+    }
+
+    const nowIso = new Date().toISOString();
+    const { data, error } = await this.client
+      .from('absent_patients')
+      .insert({
+        appointment_id: appointmentId,
+        clinic_id: clinicId,
+        patient_id: patientId,
+        marked_absent_at: nowIso,
+        grace_period_ends_at: gracePeriodEndsAt?.toISOString() ?? null,
+        created_at: nowIso,
+        updated_at: nowIso,
+      })
+      .select('*')
+      .single();
+
+    if (error) {
+      this.logError('Failed to create absent patient record', new Error(error.message), { appointmentId });
+      throw error;
+    }
+
+    return this.mapToAbsentPatient(data);
+  }
+
+  /**
+   * Mark the active absent record as returned, recording the new queue position.
+   */
+  async markAbsentPatientReturned(appointmentId: string, newPosition: number): Promise<void> {
+    const nowIso = new Date().toISOString();
+    const { error } = await this.client
+      .from('absent_patients')
+      .update({ returned_at: nowIso, new_position: newPosition, updated_at: nowIso })
+      .eq('appointment_id', appointmentId)
+      .is('returned_at', null);
+
+    if (error) {
+      this.logError('Failed to mark absent patient as returned', new Error(error.message), { appointmentId });
+      throw error;
+    }
+  }
+
+  /**
+   * Resolve the active absent record (rebooked vs waitlist). A `waitlist`
+   * resolution also flags the record auto-cancelled, mirroring the web rule.
+   */
+  async resolveAbsentPatientRecord(
+    appointmentId: string,
+    resolution: 'rebooked' | 'waitlist',
+  ): Promise<void> {
+    const nowIso = new Date().toISOString();
+    const { error } = await this.client
+      .from('absent_patients')
+      .update({ returned_at: nowIso, updated_at: nowIso, auto_cancelled: resolution === 'waitlist' })
+      .eq('appointment_id', appointmentId)
+      .is('returned_at', null);
+
+    if (error) {
+      this.logError('Failed to resolve absent patient record', new Error(error.message), { appointmentId });
+      throw error;
+    }
+  }
+
+  /**
+   * Mark the active absent record auto-cancelled after grace expiry. Returns
+   * false when no active record matched (concurrent resolution or none open).
+   */
+  async markAbsentPatientAutoCancelled(appointmentId: string): Promise<boolean> {
+    const nowIso = new Date().toISOString();
+    const { data, error } = await this.client
+      .from('absent_patients')
+      .update({ returned_at: nowIso, auto_cancelled: true, updated_at: nowIso })
+      .eq('appointment_id', appointmentId)
+      .is('returned_at', null)
+      .is('auto_cancelled', false)
+      .select('id')
+      .maybeSingle();
+
+    if (error) {
+      this.logError('Failed to mark absent patient as auto-cancelled', new Error(error.message), { appointmentId });
+      throw error;
+    }
+
+    if (!data) {
+      this.logInfo('Skipped absent auto-cancel: no active record (concurrent resolution)', { appointmentId });
+      return false;
+    }
+
+    return true;
+  }
+
+  /**
    * Record a manual queue action in the `queue_overrides` audit trail.
    * `performedBy` must be a valid profile id (enforced by the table FK);
    * the caller supplies it from the authenticated staff context.
@@ -412,6 +574,26 @@ export class QueueRepository extends BaseRepository implements IQueueRepository 
       patient: patientId
         ? { id: patientId, fullName: profiles?.full_name ?? '', phoneNumber: profiles?.phone_number }
         : undefined,
+    };
+  }
+
+  /**
+   * Map an `absent_patients` row to the domain AbsentPatient (Date-based).
+   */
+  private mapToAbsentPatient(row: AbsentPatientRow): AbsentPatient {
+    return {
+      id: row.id,
+      appointmentId: row.appointment_id,
+      clinicId: row.clinic_id,
+      patientId: row.patient_id ?? '',
+      markedAbsentAt: row.marked_absent_at ? new Date(row.marked_absent_at) : new Date(),
+      returnedAt: row.returned_at ? new Date(row.returned_at) : undefined,
+      newPosition: row.new_position ?? undefined,
+      notificationSent: row.notification_sent ?? false,
+      gracePeriodEndsAt: row.grace_period_ends_at ? new Date(row.grace_period_ends_at) : undefined,
+      autoCancelled: row.auto_cancelled ?? false,
+      createdAt: row.created_at ? new Date(row.created_at) : new Date(),
+      updatedAt: row.updated_at ? new Date(row.updated_at) : new Date(),
     };
   }
 }

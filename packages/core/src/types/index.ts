@@ -208,6 +208,21 @@ export interface ResolveAbsentDTO {
   allowedStaffIds?: string[];
 }
 
+/**
+ * Partial update of an appointment's queue-state columns (presence lifecycle).
+ * Only provided fields are written. `null` explicitly clears a column
+ * (e.g. `skipReason: null` when a patient returns). Timestamps are ISO strings
+ * (the DB column type) — distinct from the Date fields on a mapped QueueEntry.
+ */
+export interface UpdateQueueEntryDTO {
+  status?: AppointmentStatus;
+  queuePosition?: number;
+  isPresent?: boolean;
+  skipReason?: SkipReason | null;
+  markedAbsentAt?: string | null;
+  returnedAt?: string | null;
+}
+
 /** Absent-patient record (the `absent_patients` table). */
 export interface AbsentPatient {
   id: string;

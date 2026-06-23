@@ -26,7 +26,6 @@ import {
   PaymentStatus,
   QueueMode,
   QueueActionType,
-  SkipReason,
   WaitTimePredictionRecord,
   PublicQueueStatus,
   QueueBreakState,
@@ -476,219 +475,69 @@ export class QueueService {
     return this.repository.endQueueBreak(dto.clinicId, dto.staffId, dto.performedBy, dto.reason);
   }
 
+  // The presence/absence lifecycle (guards, transitions, absent_patients record,
+  // audit, events) is owned by @queuemed/core (the SSOT shared with the AI agent)
+  // so the web UI and the agent enforce identical behavior. These are thin
+  // delegations — no domain logic lives here. The boundary cast mirrors
+  // reorderQueue: core's QueueEntry is a structural subset of the web model
+  // (same runtime fields).
+
   /**
-   * Marks a patient as physically present (ready to be called).
-   * This is separate from check-in - staff manually marks patients as present when they arrive.
+   * Marks a patient as physically present (ready to be called). Delegates to core.
    */
   async markPatientPresent(
     appointmentId: string,
     performedBy: string,
     allowedStaffIds?: string[]
   ): Promise<QueueEntry> {
-    logger.info('Marking patient as present', { appointmentId, performedBy });
-
-    const entry = await this.getQueueEntry(appointmentId);
-    this.assertEntryWithinStaffScope(entry, allowedStaffIds);
-
-    if (entry.status === AppointmentStatus.COMPLETED || entry.status === AppointmentStatus.CANCELLED) {
-      throw new BusinessRuleError('Cannot mark completed or cancelled appointment as present');
-    }
-
-    const updatedEntry = await this.repository.updateQueueEntry(entry.id, {
-      isPresent: true,
-      // If status is 'scheduled', change to 'waiting' when marked present
-      status: entry.status === AppointmentStatus.SCHEDULED ? AppointmentStatus.WAITING : entry.status,
-    });
-
-    await this.repository.createQueueOverride(entry.clinicId, entry.id, QueueActionType.PRIORITY_BOOST, performedBy, 'Patient marked as present', entry.queuePosition, entry.queuePosition);
-
-    logger.info('Patient marked as present successfully', { appointmentId });
-    return updatedEntry;
+    return (await coreQueue.markPatientPresent(appointmentId, performedBy, allowedStaffIds)) as unknown as QueueEntry;
   }
 
   /**
-   * Marks a patient as not physically present.
+   * Marks a patient as not physically present. Delegates to core (SSOT).
    */
   async markPatientNotPresent(
     appointmentId: string,
     performedBy: string,
     allowedStaffIds?: string[]
   ): Promise<QueueEntry> {
-    logger.info('Marking patient as not present', { appointmentId, performedBy });
-
-    const entry = await this.getQueueEntry(appointmentId);
-    this.assertEntryWithinStaffScope(entry, allowedStaffIds);
-
-    if (entry.status === AppointmentStatus.IN_PROGRESS) {
-      throw new BusinessRuleError('Cannot mark in-progress appointment as not present');
-    }
-
-    const updatedEntry = await this.repository.updateQueueEntry(entry.id, {
-      isPresent: false,
-    });
-
-    logger.info('Patient marked as not present successfully', { appointmentId });
-    return updatedEntry;
+    return (await coreQueue.markPatientNotPresent(appointmentId, performedBy, allowedStaffIds)) as unknown as QueueEntry;
   }
 
   /**
-   * Marks a patient as absent. Logic is preserved.
+   * Marks a patient as absent. Delegates to core (SSOT).
    */
   async markPatientAbsent(dto: MarkAbsentDTO): Promise<QueueEntry> {
-    logger.info('Marking patient absent', { dto });
-
-    const entry = await this.getQueueEntry(dto.appointmentId);
-    this.assertEntryWithinStaffScope(entry, dto.allowedStaffIds);
-
-    if (entry.status === AppointmentStatus.COMPLETED) throw new BusinessRuleError('Cannot mark completed appointment as absent');
-    if (entry.markedAbsentAt && !entry.returnedAt) throw new ConflictError('Patient is already marked as absent');
-
-    const updatedEntry = await this.repository.updateQueueEntry(entry.id, {
-      isPresent: false,
-      skipReason: SkipReason.PATIENT_ABSENT,
-      markedAbsentAt: new Date().toISOString(),
-    });
-
-    const gracePeriodEndsAt = new Date();
-    gracePeriodEndsAt.setMinutes(gracePeriodEndsAt.getMinutes() + (dto.gracePeriodMinutes || 15));
-
-    await this.repository.createAbsentPatient(
-      entry.id,
-      entry.clinicId,
-      entry.patientId,
-      dto.performedBy,
-      dto.reason,
-      gracePeriodEndsAt
-    );
-    await this.repository.createQueueOverride(entry.clinicId, entry.id, QueueActionType.MARK_ABSENT, dto.performedBy, dto.reason, entry.queuePosition, undefined);
-
-    const event = QueueEventFactory.createPatientMarkedAbsentEvent(updatedEntry, dto.performedBy, gracePeriodEndsAt);
-    await eventBus.publish(event);
-
-    return updatedEntry;
+    return (await coreQueue.markPatientAbsent(dto)) as unknown as QueueEntry;
   }
 
   /**
-   * Marks an absent patient as returned. Logic is preserved and adapted.
+   * Marks an absent patient as returned. Delegates to core (SSOT).
    */
   async markPatientReturned(
     appointmentId: string,
     performedBy: string,
     allowedStaffIds?: string[]
   ): Promise<QueueEntry> {
-    logger.info('Marking patient as returned', { appointmentId });
-
-    const entry = await this.getQueueEntry(appointmentId);
-    this.assertEntryWithinStaffScope(entry, allowedStaffIds);
-
-    if (!entry.markedAbsentAt || entry.returnedAt) {
-      throw new BusinessRuleError('Patient was not marked as absent or has already returned.');
-    }
-
-    const newPosition = await this.repository.getNextQueuePosition(entry.clinicId, entry.appointmentDate);
-
-    const updatedEntry = await this.repository.updateQueueEntry(entry.id, {
-      queuePosition: newPosition,
-      isPresent: true,
-      status: AppointmentStatus.WAITING,
-      skipReason: null, // Clear the skip reason
-      returnedAt: new Date().toISOString(),
-    });
-
-    await this.repository.markPatientReturned(appointmentId, newPosition);
-    await this.repository.createQueueOverride(entry.clinicId, entry.id, QueueActionType.LATE_ARRIVAL, performedBy, 'Patient returned after being marked absent', entry.queuePosition, newPosition);
-
-    const event = QueueEventFactory.createPatientReturnedEvent(updatedEntry, newPosition);
-    await eventBus.publish(event);
-
-    return updatedEntry;
-  }
-
-  async resolveAbsentAppointment(dto: ResolveAbsentDTO): Promise<QueueEntry> {
-    logger.info('Resolving absent appointment', { dto });
-
-    const entry = await this.getQueueEntry(dto.appointmentId);
-    this.assertEntryWithinStaffScope(entry, dto.allowedStaffIds);
-
-    if (entry.skipReason !== SkipReason.PATIENT_ABSENT) {
-      throw new BusinessRuleError('Only absent appointments can be resolved.');
-    }
-
-    // Simply mark the absent patient record as returned
-    // The actual rebooking will be handled separately (like a walk-in)
-    // No need for queue override - the new appointment will be created fresh
-    await this.repository.resolveAbsentPatientRecord(entry.id, dto.resolution);
-
-    // Cancel the original appointment
-    const nowIso = new Date().toISOString();
-    const updatedEntry = await this.repository.updateQueueEntry(entry.id, {
-      status: AppointmentStatus.CANCELLED,
-      skipReason: SkipReason.PATIENT_ABSENT,
-      returnedAt: nowIso,
-      isPresent: false,
-    });
-
-    logger.info('Absent appointment resolved - patient can now be rebooked', { 
-      appointmentId: entry.id, 
-      resolution: dto.resolution 
-    });
-    return updatedEntry;
+    return (await coreQueue.markPatientReturned(appointmentId, performedBy, allowedStaffIds)) as unknown as QueueEntry;
   }
 
   /**
-   * Auto-transition an absent appointment to NO_SHOW after grace period expiry.
-   * Returns null when no transition is needed (already finalized or returned).
+   * Resolves an absent appointment (rebook vs waitlist). Delegates to core (SSOT).
+   */
+  async resolveAbsentAppointment(dto: ResolveAbsentDTO): Promise<QueueEntry> {
+    return (await coreQueue.resolveAbsentAppointment(dto)) as unknown as QueueEntry;
+  }
+
+  /**
+   * Auto-transition an absent appointment to NO_SHOW after grace-period expiry.
+   * Returns null when no transition is needed. Delegates to core (SSOT).
    */
   async autoMarkNoShow(
     appointmentId: string,
     performedBy = 'system_no_show_detector'
   ): Promise<QueueEntry | null> {
-    logger.info('Auto-marking appointment as no-show after grace expiration', {
-      appointmentId,
-    });
-
-    const entry = await this.getQueueEntry(appointmentId);
-
-    if (
-      entry.returnedAt ||
-      entry.status === AppointmentStatus.IN_PROGRESS ||
-      entry.status === AppointmentStatus.NO_SHOW ||
-      entry.status === AppointmentStatus.COMPLETED ||
-      entry.status === AppointmentStatus.CANCELLED
-    ) {
-      logger.debug('Skipping auto no-show transition because appointment is already finalized', {
-        appointmentId,
-        status: entry.status,
-        returnedAt: entry.returnedAt?.toISOString(),
-      });
-      return null;
-    }
-
-    const previousStatus = entry.status;
-    const nowIso = new Date().toISOString();
-
-    const updatedEntry = await this.repository.updateQueueEntry(entry.id, {
-      status: AppointmentStatus.NO_SHOW,
-      isPresent: false,
-      skipReason: SkipReason.PATIENT_ABSENT,
-      returnedAt: nowIso,
-    });
-
-    await this.repository.markAbsentPatientAutoCancelled(entry.id);
-
-    const event = QueueEventFactory.createAppointmentStatusChangedEvent(
-      updatedEntry,
-      previousStatus,
-      performedBy
-    );
-    await eventBus.publish(event);
-
-    logger.info('Appointment auto-marked as no-show', {
-      appointmentId,
-      previousStatus,
-    });
-
-    return updatedEntry;
+    return (await coreQueue.autoMarkNoShow(appointmentId, performedBy)) as unknown as QueueEntry | null;
   }
 
   /**
