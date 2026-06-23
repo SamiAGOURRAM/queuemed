@@ -8,12 +8,14 @@ import type { ILogger } from '../../ports/logger.js';
 import {
   AppointmentStatus,
   QueueActionType,
+  QueueMode,
   type QueueEntry,
   type DailyScheduleEntry,
   type CallNextPatientDTO,
   type ReorderQueueDTO,
 } from '../../types.js';
-import { NotFoundError, BusinessRuleError, ValidationError } from '../../errors.js';
+import { NotFoundError, BusinessRuleError, ConflictError, ValidationError } from '../../errors.js';
+import { QueueStrategyFactory } from './strategies/QueueStrategy.js';
 import { BaseService } from '../BaseService.js';
 
 export class QueueService extends BaseService {
@@ -144,20 +146,84 @@ export class QueueService extends BaseService {
   async callNextPatient(dto: CallNextPatientDTO): Promise<QueueEntry> {
     return this.executeWithLogging('callNextPatient', {
       service: 'QueueService',
+      useCase: 'queue::callNext',
       clinicId: dto.clinicId,
       staffId: dto.staffId,
       date: dto.appointmentDate,
     }, async () => {
-      this.logger.info('Calling next patient');
+      // SSOT for "call next patient" — shared by the web UI and the AI agent.
+      // Selects the next patient by the clinic's queue mode (ported QueueStrategy),
+      // enforces the presence guard, then transitions via the real
+      // assign_resource_and_call_patient RPC.
+      const [schedule, mode] = await Promise.all([
+        this.repository.getQueueEntries(dto.clinicId, dto.appointmentDate),
+        this.repository.getEffectiveQueueMode(dto.clinicId, dto.appointmentDate),
+      ]);
 
-      const entry = await this.repository.callNextPatient(dto);
-
-      this.logger.info('Next patient called', {
-        appointmentId: entry.id,
-        patientId: entry.patientId
+      const strategy = QueueStrategyFactory.getStrategy(mode ?? QueueMode.SLOTTED);
+      const result = await strategy.getNextPatient(schedule, {
+        currentTime: new Date(),
+        clinicId: dto.clinicId,
+        staffId: dto.staffId,
       });
 
-      return entry;
+      if (!result || result.type === 'waitlist') {
+        throw new NotFoundError('No patients present and waiting in queue');
+      }
+
+      // Re-fetch for the latest presence/status (guards against a stale schedule).
+      const latest = await this.repository.getQueueEntry(result.patient.id);
+      if (!latest) {
+        throw new NotFoundError('Appointment', result.patient.id);
+      }
+      if (!latest.isPresent) {
+        throw new BusinessRuleError(
+          `Patient "${latest.patient?.fullName ?? 'Unknown'}" is not physically present. ` +
+          `Mark them present, wait for the grace period, or mark them absent.`,
+          'patient_not_present',
+        );
+      }
+
+      const updated = await this.repository.callPatient(latest.id, dto.staffId);
+      if (updated.status !== AppointmentStatus.IN_PROGRESS) {
+        throw new ConflictError(
+          `Failed to call patient — appointment status changed concurrently to "${updated.status}". Please refresh and try again.`
+        );
+      }
+
+      // Audit log of the call — best-effort; the patient is already IN_PROGRESS,
+      // so a failure here must NOT fail the call.
+      try {
+        await this.repository.createQueueOverride({
+          clinicId: dto.clinicId,
+          appointmentId: latest.id,
+          action: QueueActionType.CALL_PRESENT,
+          performedBy: dto.staffId,
+          previousPosition: latest.queuePosition,
+          newPosition: latest.queuePosition,
+        });
+      } catch (overrideError) {
+        this.logger.warn('Queue override audit failed (non-fatal); patient was still called', {
+          appointmentId: latest.id,
+          error: overrideError instanceof Error ? overrideError.message : String(overrideError),
+        });
+      }
+
+      await this.eventBus.publish({
+        eventId: this.eventBus.generateEventId(),
+        eventType: 'queue.patient_called',
+        timestamp: new Date(),
+        clinicId: dto.clinicId,
+        payload: {
+          appointmentId: updated.id,
+          patientId: updated.patientId,
+          staffId: dto.staffId,
+          queuePosition: updated.queuePosition,
+        },
+      });
+
+      this.logger.info('Next patient called', { appointmentId: updated.id, position: updated.queuePosition });
+      return updated;
     });
   }
 

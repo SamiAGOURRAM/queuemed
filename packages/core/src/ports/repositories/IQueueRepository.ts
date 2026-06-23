@@ -8,7 +8,7 @@
 import type {
   QueueEntry,
   DailyScheduleEntry,
-  CallNextPatientDTO,
+  QueueMode,
   AppointmentStatus,
   QueueActionType,
 } from '../../types.js';
@@ -44,8 +44,11 @@ export interface IQueueRepository {
   /** Check in a patient. */
   checkInPatient(appointmentId: string): Promise<QueueEntry>;
 
-  /** Call the next patient in the queue. */
-  callNextPatient(dto: CallNextPatientDTO): Promise<QueueEntry>;
+  /** Resolve the clinic's effective queue mode for a date. */
+  getEffectiveQueueMode(clinicId: string, date: string): Promise<QueueMode | null>;
+
+  /** Transition an appointment to in-progress (call the patient). */
+  callPatient(appointmentId: string, performedBy: string): Promise<QueueEntry>;
 
   /** Update an appointment's status (in-progress, completed, etc.). */
   updateAppointmentStatus(appointmentId: string, status: AppointmentStatus): Promise<QueueEntry>;

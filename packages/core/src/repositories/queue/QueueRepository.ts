@@ -10,12 +10,13 @@ import type { IQueueRepository, QueueOverrideInput } from '../../ports/repositor
 import {
   AppointmentStatus,
   AppointmentType,
+  QueueMode,
   type QueueEntry,
   type DailyScheduleEntry,
-  type CallNextPatientDTO,
   type SkipReason,
   type PaymentStatus,
 } from '../../types.js';
+import { NotFoundError } from '../../errors.js';
 
 export class QueueRepository extends BaseRepository implements IQueueRepository {
   constructor(client: SupabaseClient<Database>, logger: ILogger) {
@@ -262,21 +263,48 @@ export class QueueRepository extends BaseRepository implements IQueueRepository 
   }
 
   /**
-   * Call the next patient in the queue
+   * Resolve the clinic's effective queue mode for a date (real RPC), with the
+   * same legacy-term normalization the booking path uses.
    */
-  async callNextPatient(dto: CallNextPatientDTO): Promise<QueueEntry> {
-    return this.executeRpc<QueueEntry>(
-      // FIXME(type-ssot): phantom RPC — 'call_next_patient' is not defined in any
-      // migration and 404s at runtime (reached via the queue_callNext MCP tool).
-      // Pre-existing dormant bug; needs the real RPC name or a rewrite. See report.
-      'call_next_patient' as unknown as keyof Database['public']['Functions'],
-      {
-        p_clinic_id: dto.clinicId,
-        p_staff_id: dto.staffId,
-        p_appointment_date: dto.appointmentDate
-      },
-      'Failed to call next patient'
+  async getEffectiveQueueMode(clinicId: string, date: string): Promise<QueueMode | null> {
+    try {
+      const raw = await this.executeRpc<string>(
+        'get_queue_mode_for_date',
+        { p_clinic_id: clinicId, p_date: date },
+        'Failed to fetch queue mode',
+      );
+      let mode = raw;
+      if (typeof raw === 'string' && (raw.startsWith('"') || raw.startsWith("'"))) {
+        try { mode = JSON.parse(raw); } catch { mode = raw.replace(/^["']|["']$/g, ''); }
+      }
+      if (mode === 'ordinal_queue') mode = 'fluid';
+      if (mode === 'time_grid_fixed' || mode === 'fixed') mode = 'slotted';
+      if (mode === QueueMode.SLOTTED || mode === QueueMode.FLUID || mode === QueueMode.HYBRID) {
+        return mode as QueueMode;
+      }
+      return null;
+    } catch (error) {
+      this.logError('Failed to fetch queue mode', error as Error, { clinicId, date });
+      return null;
+    }
+  }
+
+  /**
+   * Transition an appointment to "in progress" via the real
+   * assign_resource_and_call_patient RPC, then return the updated entry.
+   * (No resource is assigned for the agent/clinic-wide call path.)
+   */
+  async callPatient(appointmentId: string, performedBy: string): Promise<QueueEntry> {
+    await this.executeRpc(
+      'assign_resource_and_call_patient',
+      { p_appointment_id: appointmentId, p_performed_by: performedBy },
+      'Failed to call patient',
     );
+    const entry = await this.getQueueEntry(appointmentId);
+    if (!entry) {
+      throw new NotFoundError('Appointment', appointmentId);
+    }
+    return entry;
   }
 
   /**
