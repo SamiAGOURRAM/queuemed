@@ -4,6 +4,7 @@
 
 import { BaseRepository } from '../base/BaseRepository.js';
 import type { SupabaseClient } from '@supabase/supabase-js';
+import type { Database } from '../../types.js';
 import type { ILogger } from '../../ports/logger.js';
 import type { IQueueRepository, QueueOverrideInput } from '../../ports/repositories/IQueueRepository.js';
 import {
@@ -14,7 +15,7 @@ import {
 } from '../../types.js';
 
 export class QueueRepository extends BaseRepository implements IQueueRepository {
-  constructor(client: SupabaseClient, logger: ILogger) {
+  constructor(client: SupabaseClient<Database>, logger: ILogger) {
     super(client, logger, 'QueueRepository');
   }
 
@@ -26,7 +27,10 @@ export class QueueRepository extends BaseRepository implements IQueueRepository 
     targetDate: string
   ): Promise<DailyScheduleEntry[]> {
     return this.executeRpc<DailyScheduleEntry[]>(
-      'get_daily_schedule',
+      // FIXME(type-ssot): phantom RPC — 'get_daily_schedule' is not defined in any
+      // migration and 404s at runtime (reached via the queue_getSchedule MCP tool).
+      // Pre-existing dormant bug; needs the real RPC name or a rewrite. See report.
+      'get_daily_schedule' as unknown as keyof Database['public']['Functions'],
       {
         p_staff_id: staffId,
         p_target_date: targetDate
@@ -53,8 +57,7 @@ export class QueueRepository extends BaseRepository implements IQueueRepository 
         appointment_date,
         time_slot,
         checked_in_at,
-        start_time,
-        end_time,
+        actual_end_time,
         status,
         queue_position,
         appointment_type,
@@ -94,8 +97,7 @@ export class QueueRepository extends BaseRepository implements IQueueRepository 
         appointment_date,
         time_slot,
         checked_in_at,
-        start_time,
-        end_time,
+        actual_end_time,
         status,
         queue_position,
         appointment_type,
@@ -134,8 +136,7 @@ export class QueueRepository extends BaseRepository implements IQueueRepository 
         appointment_date,
         time_slot,
         checked_in_at,
-        start_time,
-        end_time,
+        actual_end_time,
         status,
         queue_position,
         appointment_type,
@@ -170,7 +171,10 @@ export class QueueRepository extends BaseRepository implements IQueueRepository 
     date: string
   ): Promise<{ position: number; total: number; estimatedWait: number } | null> {
     return this.executeRpc<{ position: number; total: number; estimatedWait: number } | null>(
-      'get_queue_position',
+      // FIXME(type-ssot): phantom RPC — 'get_queue_position' is not defined in any
+      // migration and 404s at runtime. Pre-existing dormant bug; needs the real RPC
+      // name or a rewrite. See report.
+      'get_queue_position' as unknown as keyof Database['public']['Functions'],
       {
         p_clinic_id: clinicId,
         p_patient_id: patientId,
@@ -185,7 +189,10 @@ export class QueueRepository extends BaseRepository implements IQueueRepository 
    */
   async checkInPatient(appointmentId: string): Promise<QueueEntry> {
     return this.executeRpc<QueueEntry>(
-      'check_in_patient',
+      // FIXME(type-ssot): phantom RPC — 'check_in_patient' is not defined in any
+      // migration and 404s at runtime. Pre-existing dormant bug; needs the real RPC
+      // name or a rewrite. See report.
+      'check_in_patient' as unknown as keyof Database['public']['Functions'],
       { p_appointment_id: appointmentId },
       'Failed to check in patient'
     );
@@ -196,7 +203,10 @@ export class QueueRepository extends BaseRepository implements IQueueRepository 
    */
   async callNextPatient(dto: CallNextPatientDTO): Promise<QueueEntry> {
     return this.executeRpc<QueueEntry>(
-      'call_next_patient',
+      // FIXME(type-ssot): phantom RPC — 'call_next_patient' is not defined in any
+      // migration and 404s at runtime (reached via the queue_callNext MCP tool).
+      // Pre-existing dormant bug; needs the real RPC name or a rewrite. See report.
+      'call_next_patient' as unknown as keyof Database['public']['Functions'],
       {
         p_clinic_id: dto.clinicId,
         p_staff_id: dto.staffId,
@@ -218,8 +228,7 @@ export class QueueRepository extends BaseRepository implements IQueueRepository 
       .from('appointments')
       .update({ 
         status,
-        ...(status === AppointmentStatus.IN_PROGRESS ? { start_time: new Date().toISOString() } : {}),
-        ...(status === AppointmentStatus.COMPLETED ? { end_time: new Date().toISOString() } : {})
+        ...(status === AppointmentStatus.COMPLETED ? { actual_end_time: new Date().toISOString() } : {})
       })
       .eq('id', appointmentId)
       .select()
@@ -338,8 +347,7 @@ export class QueueRepository extends BaseRepository implements IQueueRepository 
       appointmentDate: row.appointment_date as string,
       scheduledTime: row.time_slot as string | undefined,
       checkInTime: row.checked_in_at as string | undefined,
-      startTime: row.start_time as string | undefined,
-      endTime: row.end_time as string | undefined,
+      endTime: row.actual_end_time as string | undefined,
       status: row.status as AppointmentStatus,
       queuePosition: row.queue_position as number | undefined,
       appointmentType: row.appointment_type as string,

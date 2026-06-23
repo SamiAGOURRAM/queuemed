@@ -14,15 +14,16 @@
  */
 
 import type { SupabaseClient } from '@supabase/supabase-js';
+import type { Database } from '../../types.js';
 import type { ILogger } from '../../ports/logger.js';
 import { DatabaseError } from '../../errors.js';
 
 export abstract class BaseRepository {
-  protected readonly client: SupabaseClient;
+  protected readonly client: SupabaseClient<Database>;
   protected readonly logger: ILogger;
   protected readonly repositoryName: string;
 
-  constructor(client: SupabaseClient, logger: ILogger, repositoryName: string) {
+  constructor(client: SupabaseClient<Database>, logger: ILogger, repositoryName: string) {
     this.client = client;
     this.logger = logger;
     this.repositoryName = repositoryName;
@@ -32,11 +33,15 @@ export abstract class BaseRepository {
    * Execute an RPC call with error handling
    */
   protected async executeRpc<T>(
-    functionName: string,
+    functionName: keyof Database['public']['Functions'],
     params: Record<string, unknown>,
     errorMessage: string
   ): Promise<T> {
-    const { data, error } = await this.client.rpc(functionName, params);
+    // A specific RPC's argument type can't be statically known for a runtime-variable
+    // function name in this shared helper, so the param bag is cast once at this
+    // boundary. The function NAME is still validated against the generated schema
+    // (keyof Functions) — a typo or a call to a nonexistent RPC fails to compile.
+    const { data, error } = await this.client.rpc(functionName, params as never);
 
     if (error) {
       this.logger.error(`${this.repositoryName}: ${errorMessage}`, new Error(error.message), {

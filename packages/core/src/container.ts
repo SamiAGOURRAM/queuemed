@@ -6,6 +6,7 @@
  */
 
 import type { SupabaseClient } from '@supabase/supabase-js';
+import type { Database } from './types.js';
 import { ILogger, ConsoleLogger } from './ports/logger.js';
 import { IEventBus, InMemoryEventBus } from './ports/eventBus.js';
 import { INotifier, NoOpNotifier } from './ports/notifier.js';
@@ -27,7 +28,7 @@ export interface ContainerConfig {
   /**
    * Supabase client instance
    */
-  supabaseClient: SupabaseClient;
+  supabaseClient: SupabaseClient<Database>;
   
   /**
    * Optional custom logger

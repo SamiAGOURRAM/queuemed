@@ -15,7 +15,7 @@
  */
 
 import { createClient, type SupabaseClient } from "@supabase/supabase-js";
-import { createServiceContainer, type ServiceContainer } from "@queuemed/core";
+import { createServiceContainer, type ServiceContainer, type Database } from "@queuemed/core";
 import { config } from "../config.js";
 import { getRequestStore } from "../middleware/auth/requestContext.js";
 import { logger } from "../utils/logger.js";
@@ -34,8 +34,8 @@ const coreLogger = new CoreLoggerAdapter();
 // Single notifier adapter shared across containers (stateless placeholder).
 const notifier = new LoggingNotifier();
 
-function makeClient(key: string, jwt?: string): SupabaseClient {
-  return createClient(config.supabaseUrl, key, {
+function makeClient(key: string, jwt?: string): SupabaseClient<Database> {
+  return createClient<Database>(config.supabaseUrl, key, {
     auth: { autoRefreshToken: false, persistSession: false },
     ...(jwt ? { global: { headers: { Authorization: `Bearer ${jwt}` } } } : {}),
   });
@@ -46,7 +46,7 @@ function makeClient(key: string, jwt?: string): SupabaseClient {
  * handler, so an agent booking (`appointment.booked`) triggers a confirmation
  * resolved/delivered under the same RLS-scoped client as the booking.
  */
-function buildContainer(client: SupabaseClient): ServiceContainer {
+function buildContainer(client: SupabaseClient<Database>): ServiceContainer {
   const container = createServiceContainer({ supabaseClient: client, logger: coreLogger, notifier });
   subscribeBookingConfirmation(container);
   return container;

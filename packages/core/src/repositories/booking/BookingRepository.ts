@@ -7,6 +7,7 @@
 
 import { BaseRepository } from '../base/BaseRepository.js';
 import type { SupabaseClient } from '@supabase/supabase-js';
+import type { Database } from '../../types.js';
 import type { ILogger } from '../../ports/logger.js';
 import type { IBookingRepository, ClinicDetails } from '../../ports/repositories/IBookingRepository.js';
 import type {
@@ -19,7 +20,7 @@ import type {
 } from '../../types.js';
 
 export class BookingRepository extends BaseRepository implements IBookingRepository {
-  constructor(client: SupabaseClient, logger: ILogger) {
+  constructor(client: SupabaseClient<Database>, logger: ILogger) {
     super(client, logger, 'BookingRepository');
   }
 
@@ -66,32 +67,20 @@ export class BookingRepository extends BaseRepository implements IBookingReposit
    */
   async getAppointmentTypes(clinicId: string): Promise<AppointmentType[]> {
     try {
-      // First check if the table exists and try to get custom types
-      const { data: customTypes, error } = await this.client
-        .from('clinic_appointment_types' as 'clinics') // Type workaround
-        .select('name, label, duration')
-        .eq('clinic_id', clinicId)
-        .eq('is_active', true);
+      // Appointment types are stored in clinics.settings — there is no
+      // clinic_appointment_types table. Fall back to defaults when none are set.
+      const { data: clinic } = await this.client
+        .from('clinics')
+        .select('settings')
+        .eq('id', clinicId)
+        .single();
 
-      // If we get a 404 or no data, use clinic settings or defaults
-      if (error?.code === 'PGRST116' || error?.message?.includes('404') || !customTypes?.length) {
-        // Try to get from clinic settings
-        const { data: clinic } = await this.client
-          .from('clinics')
-          .select('settings')
-          .eq('id', clinicId)
-          .single();
-
-        const settings = clinic?.settings as { appointment_types?: AppointmentType[] } | null;
-        if (settings?.appointment_types) {
-          return settings.appointment_types;
-        }
-
-        // Return default types
-        return this.getDefaultAppointmentTypes();
+      const settings = clinic?.settings as { appointment_types?: AppointmentType[] } | null;
+      if (settings?.appointment_types) {
+        return settings.appointment_types;
       }
 
-      return customTypes as unknown as AppointmentType[];
+      return this.getDefaultAppointmentTypes();
     } catch (error) {
       this.logDebug('Failed to fetch appointment types, using defaults', { clinicId });
       return this.getDefaultAppointmentTypes();

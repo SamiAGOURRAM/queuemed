@@ -6,7 +6,7 @@ import { BaseRepository } from '../base/BaseRepository.js';
 import type { SupabaseClient } from '@supabase/supabase-js';
 import type { ILogger } from '../../ports/logger.js';
 import type { IClinicRepository, ClinicSearchParams } from '../../ports/repositories/IClinicRepository.js';
-import type { Clinic, ClinicSettings, DoctorListing, DoctorSearchParams, Tables } from '../../types.js';
+import type { Clinic, ClinicSettings, Database, DoctorListing, DoctorSearchParams, Json, Tables } from '../../types.js';
 import { NotFoundError } from '../../errors.js';
 
 /** Row shapes for searchDoctors, derived from the generated schema (only the selected columns). */
@@ -32,7 +32,7 @@ function isDoctorLikeRole(role: string | null | undefined): boolean {
 }
 
 export class ClinicRepository extends BaseRepository implements IClinicRepository {
-  constructor(client: SupabaseClient, logger: ILogger) {
+  constructor(client: SupabaseClient<Database>, logger: ILogger) {
     super(client, logger, 'ClinicRepository');
   }
 
@@ -207,7 +207,7 @@ export class ClinicRepository extends BaseRepository implements IClinicRepositor
 
     const { data, error } = await this.client
       .from('clinics')
-      .update({ settings: updatedSettings })
+      .update({ settings: updatedSettings as unknown as Json })
       .eq('id', clinicId)
       .select()
       .single();

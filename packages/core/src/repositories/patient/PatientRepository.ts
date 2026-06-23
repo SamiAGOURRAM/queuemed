@@ -4,6 +4,7 @@
 
 import { BaseRepository } from '../base/BaseRepository.js';
 import type { SupabaseClient } from '@supabase/supabase-js';
+import type { Database } from '../../types.js';
 import type { ILogger } from '../../ports/logger.js';
 import type { IPatientRepository } from '../../ports/repositories/IPatientRepository.js';
 import {
@@ -17,7 +18,7 @@ import {
 } from '../../types.js';
 
 export class PatientRepository extends BaseRepository implements IPatientRepository {
-  constructor(client: SupabaseClient, logger: ILogger) {
+  constructor(client: SupabaseClient<Database>, logger: ILogger) {
     super(client, logger, 'PatientRepository');
   }
 
@@ -152,10 +153,10 @@ export class PatientRepository extends BaseRepository implements IPatientReposit
     const { data, error } = await this.client.rpc('create_patient', {
       p_full_name: fullName,
       p_phone_number: phoneNumber,
-      p_email: null,
+      p_email: undefined,
       p_source: PatientSource.WALK_IN,
-      p_user_id: null,
-      p_created_by: null,
+      p_user_id: undefined,
+      p_created_by: undefined,
       p_consent_sms: false,
       p_consent_data_processing: true,
       p_consent_given_by: ConsentGivenBy.PATIENT_VERBAL,
@@ -222,8 +223,7 @@ export class PatientRepository extends BaseRepository implements IPatientReposit
         appointment_date,
         time_slot,
         checked_in_at,
-        start_time,
-        end_time,
+        actual_end_time,
         status,
         queue_position,
         appointment_type,
@@ -239,7 +239,7 @@ export class PatientRepository extends BaseRepository implements IPatientReposit
       .order('appointment_date', { ascending: false });
 
     if (options?.status) {
-      query = query.eq('status', options.status);
+      query = query.eq('status', options.status as Database['public']['Enums']['appointment_status']);
     }
 
     if (options?.fromDate) {
@@ -343,8 +343,7 @@ export class PatientRepository extends BaseRepository implements IPatientReposit
       appointmentDate: row.appointment_date as string,
       scheduledTime: row.time_slot as string | undefined,
       checkInTime: row.checked_in_at as string | undefined,
-      startTime: row.start_time as string | undefined,
-      endTime: row.end_time as string | undefined,
+      endTime: row.actual_end_time as string | undefined,
       status: row.status as QueueEntry['status'],
       queuePosition: row.queue_position as number | undefined,
       appointmentType: row.appointment_type as string,

@@ -11,17 +11,18 @@
  */
 
 import { createClient, SupabaseClient } from "@supabase/supabase-js";
+import type { Database } from "@queuemed/core";
 import { config } from "../../config.js";
 import { ConfigurationError } from "../../utils/errors.js";
 import { logger } from "../../utils/logger.js";
 
-let supabaseClient: SupabaseClient | null = null;
+let supabaseClient: SupabaseClient<Database> | null = null;
 
 /**
  * Get the service-role Supabase client instance (singleton).
  * ONLY use this for `auth.getUser()` — never for data queries.
  */
-export function getSupabaseClient(): SupabaseClient {
+export function getSupabaseClient(): SupabaseClient<Database> {
   if (!supabaseClient) {
     if (!config.supabaseUrl || !config.supabaseServiceKey) {
       throw new ConfigurationError(
@@ -33,7 +34,7 @@ export function getSupabaseClient(): SupabaseClient {
       url: config.supabaseUrl.substring(0, 30) + "...",
     });
 
-    supabaseClient = createClient(
+    supabaseClient = createClient<Database>(
       config.supabaseUrl,
       config.supabaseServiceKey,
       {
@@ -65,14 +66,14 @@ export function getSupabaseClient(): SupabaseClient {
  * tool execution. The client is NOT cached — callers should hold
  * the reference for the duration of a single request.
  */
-export function getJwtScopedClient(token: string): SupabaseClient {
+export function getJwtScopedClient(token: string): SupabaseClient<Database> {
   if (!config.supabaseUrl || !config.supabaseAnonKey) {
     throw new ConfigurationError(
       "Missing Supabase configuration. SUPABASE_URL and SUPABASE_ANON_KEY are required " +
       "for JWT-scoped queries."
     );
   }
-  return createClient(config.supabaseUrl, config.supabaseAnonKey, {
+  return createClient<Database>(config.supabaseUrl, config.supabaseAnonKey, {
     auth: { autoRefreshToken: false, persistSession: false },
     global: { headers: { Authorization: `Bearer ${token}` } },
     realtime: { params: { eventsPerSecond: 0 } },
