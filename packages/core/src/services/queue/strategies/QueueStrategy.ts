@@ -25,7 +25,7 @@
  * 3. Walk-in (if available)
  */
 
-import { QueueEntry, QueueMode, AppointmentStatus, WaitlistStatus } from '../../../types.js';
+import { QueueEntry, QueueMode, AppointmentStatus, WaitlistStatus, type WaitlistEntry } from '../../../types.js';
 
 export interface IQueueStrategy {
   /**
@@ -59,16 +59,6 @@ export interface QueueAction {
   action: 'insert' | 'waitlist' | 'reject' | 'nothing';
   targetPosition?: number;
   reason?: string;
-}
-
-export interface WaitlistEntry {
-  id: string;
-  clinicId: string;
-  patientId?: string;
-  requestedDate: Date;
-  priorityScore: number;
-  status: WaitlistStatus;
-  createdAt: Date;
 }
 
 export interface NextPatientResult {

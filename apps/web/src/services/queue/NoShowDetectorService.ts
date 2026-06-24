@@ -20,8 +20,23 @@ import {
 } from './events/QueueEvents';
 import { QueueRepository } from './repositories/QueueRepository';
 import { QueueService } from './QueueService';
-import { WaitlistService } from './WaitlistService';
-import { GapManagerService } from './GapManagerService';
+import { coreContainer } from '../core/coreContainer';
+import type { ConfirmEarlyBird } from '@queuemed/core';
+
+// Web adapter for core GapManager's early-bird confirmation port: prompts the
+// staff member via the browser. Server/agent callers get the default (decline).
+const confirmEarlyBirdViaWindow: ConfirmEarlyBird = (candidate, gapStartTime) => {
+  if (typeof window === 'undefined' || typeof window.confirm !== 'function') {
+    return false;
+  }
+  const patientName = candidate.patient?.fullName || 'this patient';
+  const gapTime = `${gapStartTime.getHours().toString().padStart(2, '0')}:${gapStartTime.getMinutes().toString().padStart(2, '0')}`;
+  try {
+    return window.confirm(`Promote ${patientName} to fill the ${gapTime} gap now?`);
+  } catch {
+    return false;
+  }
+};
 
 const DEFAULT_GRACE_MINUTES = 15;
 const NO_SHOW_SCAN_INTERVAL_MS = 60_000;
@@ -29,8 +44,6 @@ const NO_SHOW_SCAN_INTERVAL_MS = 60_000;
 export class NoShowDetectorService {
   private readonly repository: QueueRepository;
   private readonly queueService: QueueService;
-  private readonly waitlistService: WaitlistService;
-  private readonly gapManagerService: GapManagerService;
 
   private isInitialized = false;
   private isProcessing = false;
@@ -45,8 +58,8 @@ export class NoShowDetectorService {
   constructor(repository?: QueueRepository, queueService?: QueueService) {
     this.repository = repository || new QueueRepository();
     this.queueService = queueService || new QueueService(this.repository);
-    this.waitlistService = new WaitlistService(undefined, this.queueService);
-    this.gapManagerService = new GapManagerService(this.repository, this.waitlistService, this.queueService);
+    // Waitlist + gap-fill domain logic lives in @queuemed/core (SSOT); this
+    // detector is web timer/realtime wiring that drives core's GapManager.
   }
 
   /**
@@ -249,11 +262,12 @@ export class NoShowDetectorService {
       const gapStart = new Date();
       const gapEnd = new Date(gapStart.getTime() + durationMinutes * 60_000);
 
-      await this.gapManagerService.handleGap(
+      await coreContainer.gapManager.handleGap(
         noShowEntry.clinicId,
         gapStart,
         gapEnd,
-        assignedStaffId
+        assignedStaffId,
+        confirmEarlyBirdViaWindow,
       );
 
       logger.info('Processed grace expiry and auto no-show transition', {

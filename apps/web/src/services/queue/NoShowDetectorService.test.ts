@@ -96,7 +96,8 @@ describe('NoShowDetectorService', () => {
       'clinic-1',
       expect.any(Date),
       expect.any(Date),
-      'staff-1'
+      'staff-1',
+      expect.any(Function),
     );
   });
 
@@ -230,7 +231,8 @@ describe('NoShowDetectorService', () => {
       'clinic-1',
       expect.any(Date),
       expect.any(Date),
-      'fallback-staff'
+      'fallback-staff',
+      expect.any(Function),
     );
   });
 });

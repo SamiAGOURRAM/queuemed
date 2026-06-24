@@ -16,6 +16,9 @@ import { BookingService } from './services/booking/BookingService.js';
 import { BookingRepository } from './repositories/booking/BookingRepository.js';
 import { QueueService } from './services/queue/QueueService.js';
 import { QueueRepository } from './repositories/queue/QueueRepository.js';
+import { WaitlistService } from './services/queue/WaitlistService.js';
+import { WaitlistRepository } from './repositories/waitlist/WaitlistRepository.js';
+import { GapManagerService } from './services/queue/GapManagerService.js';
 import { ClinicService } from './services/clinic/ClinicService.js';
 import { ClinicRepository } from './repositories/clinic/ClinicRepository.js';
 import { PatientService } from './services/patient/PatientService.js';
@@ -60,6 +63,8 @@ export interface ServiceContainer {
   // Services
   readonly booking: BookingService;
   readonly queue: QueueService;
+  readonly waitlist: WaitlistService;
+  readonly gapManager: GapManagerService;
   readonly clinic: ClinicService;
   readonly patient: PatientService;
 }
@@ -98,12 +103,15 @@ export function createServiceContainer(config: ContainerConfig): ServiceContaine
   // Create repositories (Supabase adapters implementing the repository ports)
   const bookingRepository = new BookingRepository(config.supabaseClient, logger);
   const queueRepository = new QueueRepository(config.supabaseClient, logger);
+  const waitlistRepository = new WaitlistRepository(config.supabaseClient, logger);
   const clinicRepository = new ClinicRepository(config.supabaseClient, logger);
   const patientRepository = new PatientRepository(config.supabaseClient, logger);
 
   // Create services
   const bookingService = new BookingService(bookingRepository, eventBus, logger);
   const queueService = new QueueService(queueRepository, eventBus, logger);
+  const waitlistService = new WaitlistService(waitlistRepository, queueService, logger);
+  const gapManagerService = new GapManagerService(queueRepository, waitlistService, logger);
   const clinicService = new ClinicService(clinicRepository, logger);
   const patientService = new PatientService(patientRepository, logger);
 
@@ -113,6 +121,8 @@ export function createServiceContainer(config: ContainerConfig): ServiceContaine
     notifier,
     booking: bookingService,
     queue: queueService,
+    waitlist: waitlistService,
+    gapManager: gapManagerService,
     clinic: clinicService,
     patient: patientService,
   };

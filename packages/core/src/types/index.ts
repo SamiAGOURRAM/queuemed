@@ -120,6 +120,21 @@ export enum WaitlistStatus {
   CANCELLED = 'cancelled',
 }
 
+/** A patient waiting for a gap/slot to open (canonical, adopted from the web model). */
+export interface WaitlistEntry {
+  id: string;
+  clinicId: string;
+  patientId?: string;
+  requestedDate: Date;
+  requestedTimeRangeStart?: string;
+  requestedTimeRangeEnd?: string;
+  priorityScore: number;
+  status: WaitlistStatus;
+  createdAt: Date;
+  updatedAt: Date;
+  notes?: string;
+}
+
 export type EstimationMode = 'basic' | 'ml' | 'rule-based' | 'historical-average';
 
 export interface QueueResource {

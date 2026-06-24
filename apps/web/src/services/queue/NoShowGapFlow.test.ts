@@ -3,24 +3,24 @@ import { eventBus } from '../shared/events/EventBus';
 import { NoShowDetectorService } from './NoShowDetectorService';
 import { QueueRepository } from './repositories/QueueRepository';
 import { QueueService } from './QueueService';
-import { WaitlistService } from './WaitlistService';
+import { coreContainer } from '../core/coreContainer';
 import { QueueEventType } from './events/QueueEvents';
-import {
-  AppointmentStatus,
-  QueueMode,
-  WaitlistStatus,
-  type WaitlistEntry,
-} from './models/QueueModels';
+import { AppointmentStatus } from './models/QueueModels';
 import { createMockQueueEntry } from '../../test/utils/testHelpers';
 
-describe('No-show to gap-fill waitlist flow', () => {
+// NoShowDetector is web timer/realtime wiring: its responsibility is to detect a
+// grace-expired absent patient, auto-transition it to NO_SHOW, and hand the freed
+// slot to core's GapManager. The gap-fill internals (early-bird/waitlist) are core
+// GapManager's responsibility, covered by core's GapManagerService.test.ts — here
+// we assert the delegation, not those internals.
+describe('No-show to gap-fill delegation', () => {
   let service: NoShowDetectorService;
   let eventHandlers: Map<string, (event: any) => Promise<void> | void>;
 
   let getAbsentPatients: ReturnType<typeof vi.fn>;
   let getPendingGraceExpiries: ReturnType<typeof vi.fn>;
-  let getDailySchedule: ReturnType<typeof vi.fn>;
   let autoMarkNoShow: ReturnType<typeof vi.fn>;
+  let handleGapSpy: ReturnType<typeof vi.spyOn>;
 
   beforeEach(() => {
     vi.useFakeTimers();
@@ -34,10 +34,6 @@ describe('No-show to gap-fill waitlist flow', () => {
 
     getAbsentPatients = vi.fn().mockResolvedValue([]);
     getPendingGraceExpiries = vi.fn().mockResolvedValue([]);
-    getDailySchedule = vi.fn().mockResolvedValue({
-      queue_mode: QueueMode.FLUID,
-      schedule: [],
-    });
 
     autoMarkNoShow = vi.fn().mockResolvedValue(
       createMockQueueEntry({
@@ -49,27 +45,11 @@ describe('No-show to gap-fill waitlist flow', () => {
       })
     );
 
-    const waitlistCandidate: WaitlistEntry = {
-      id: 'waitlist-1',
-      clinicId: 'clinic-1',
-      patientId: 'patient-waitlist-1',
-      requestedDate: new Date('2026-01-01T00:00:00.000Z'),
-      requestedTimeRangeStart: undefined,
-      requestedTimeRangeEnd: undefined,
-      priorityScore: 99,
-      status: WaitlistStatus.WAITING,
-      createdAt: new Date('2026-01-01T08:00:00.000Z'),
-      updatedAt: new Date('2026-01-01T08:00:00.000Z'),
-      notes: undefined,
-    };
-
-    vi.spyOn(WaitlistService.prototype, 'getClinicWaitlist').mockResolvedValue([waitlistCandidate]);
-    vi.spyOn(WaitlistService.prototype, 'promoteToAppointment').mockResolvedValue(undefined);
+    handleGapSpy = vi.spyOn(coreContainer.gapManager, 'handleGap').mockResolvedValue(undefined);
 
     const mockRepository: Partial<QueueRepository> = {
       getAbsentPatients,
       getPendingGraceExpiries,
-      getDailySchedule,
     };
 
     const mockQueueService: Partial<QueueService> = {
@@ -94,7 +74,7 @@ describe('No-show to gap-fill waitlist flow', () => {
     await handler?.(event);
   }
 
-  it('promotes a waitlist candidate after no-show creates a gap', async () => {
+  it('auto-no-shows then delegates the freed slot to core GapManager', async () => {
     service.initialize('clinic-1', 'fallback-staff');
 
     await emitEvent(QueueEventType.PATIENT_MARKED_ABSENT, {
@@ -117,16 +97,12 @@ describe('No-show to gap-fill waitlist flow', () => {
     await vi.advanceTimersByTimeAsync(60_001);
 
     expect(autoMarkNoShow).toHaveBeenCalledWith('appointment-1');
-    expect(getDailySchedule).toHaveBeenCalledWith('staff-1', '2026-01-01');
-    expect(WaitlistService.prototype.getClinicWaitlist).toHaveBeenCalledWith(
+    expect(handleGapSpy).toHaveBeenCalledWith(
       'clinic-1',
-      expect.any(Date)
-    );
-    expect(WaitlistService.prototype.promoteToAppointment).toHaveBeenCalledWith(
-      'waitlist-1',
-      'staff-1',
       expect.any(Date),
-      expect.any(Date)
+      expect.any(Date),
+      'staff-1',
+      expect.any(Function),
     );
   });
 });
