@@ -156,15 +156,9 @@ export class QueueService {
    * Get booked slots for a clinic on a specific date
    * Returns array of appointment IDs and scheduled times for active appointments
    */
+  /** Active booked slots for a clinic on a date. Read lives in core (SSOT). */
   async getClinicBookedSlots(clinicId: string, date: string): Promise<Array<{ id: string; scheduledTime: string }>> {
-    try {
-      logger.debug('Fetching clinic booked slots', { clinicId, date });
-      return await this.repository.getClinicBookedSlots(clinicId, date);
-    } catch (error) {
-      if (error instanceof DatabaseError) throw error;
-      logger.error('Unexpected error fetching clinic booked slots', error as Error, { clinicId, date });
-      throw new DatabaseError('Unexpected error fetching clinic booked slots', error as Error);
-    }
+    return coreQueue.getClinicBookedSlots(clinicId, date);
   }
 
   // ====================================================================

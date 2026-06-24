@@ -80,6 +80,22 @@ export class QueueService extends BaseService {
   }
 
   /**
+   * Active booked slots (scheduled/waiting/in-progress) for a clinic on a date.
+   */
+  async getClinicBookedSlots(
+    clinicId: string,
+    date: string
+  ): Promise<Array<{ id: string; scheduledTime: string }>> {
+    return this.executeWithLogging('getClinicBookedSlots', {
+      service: 'QueueService',
+      clinicId,
+      date,
+    }, async () => {
+      return this.repository.getClinicBookedSlots(clinicId, date);
+    });
+  }
+
+  /**
    * Call the next patient in the queue
    */
   async callNextPatient(dto: CallNextPatientDTO): Promise<QueueEntry> {

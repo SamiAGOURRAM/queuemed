@@ -152,6 +152,37 @@ export class QueueRepository extends BaseRepository implements IQueueRepository 
   }
 
   /**
+   * Active booked slots (scheduled/waiting/in-progress) for a clinic on a date.
+   * Returns appointment id + scheduled time for slots that have a time set.
+   */
+  async getClinicBookedSlots(
+    clinicId: string,
+    date: string
+  ): Promise<Array<{ id: string; scheduledTime: string }>> {
+    const activeStatuses = [
+      AppointmentStatus.SCHEDULED,
+      AppointmentStatus.WAITING,
+      AppointmentStatus.IN_PROGRESS,
+    ];
+
+    const { data, error } = await this.client
+      .from('appointments')
+      .select('id, scheduled_time, status')
+      .eq('clinic_id', clinicId)
+      .eq('appointment_date', date)
+      .in('status', activeStatuses);
+
+    if (error) {
+      this.logError('Failed to fetch booked slots', new Error(error.message), { clinicId, date });
+      throw error;
+    }
+
+    return (data || [])
+      .filter((apt) => apt.scheduled_time)
+      .map((apt) => ({ id: apt.id as string, scheduledTime: apt.scheduled_time as string }));
+  }
+
+  /**
    * Get a specific queue entry by appointment ID
    */
   async getQueueEntry(appointmentId: string): Promise<QueueEntry | null> {
