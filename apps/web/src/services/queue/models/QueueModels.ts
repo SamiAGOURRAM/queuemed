@@ -27,59 +27,19 @@ export type { Patient };
 // ENUMS & TYPES (matching database schema)
 // ============================================
 
-export enum AppointmentStatus {
-  SCHEDULED = 'scheduled',
-  WAITING = 'waiting',
-  IN_PROGRESS = 'in_progress',
-  COMPLETED = 'completed',
-  CANCELLED = 'cancelled',
-  NO_SHOW = 'no_show',
-  RESCHEDULED = 'rescheduled',
-}
-
-export enum PaymentStatus {
-  UNPAID = 'unpaid',
-  PAID = 'paid',
-  PARTIALLY_PAID = 'partially_paid',
-  REFUNDED = 'refunded',
-  WAIVED = 'waived',
-}
-
-export enum AppointmentType {
-  CONSULTATION = 'consultation',
-  FOLLOW_UP = 'follow_up',
-  EMERGENCY = 'emergency',
-  PROCEDURE = 'procedure',
-  VACCINATION = 'vaccination',
-  SCREENING = 'screening',
-}
-
-export enum SkipReason {
-  PATIENT_ABSENT = 'patient_absent',
-  PATIENT_PRESENT = 'patient_present',
-  EMERGENCY_CASE = 'emergency_case',
-  DOCTOR_PREFERENCE = 'doctor_preference',
-  LATE_ARRIVAL = 'late_arrival',
-  TECHNICAL_ISSUE = 'technical_issue',
-  OTHER = 'other',
-}
-
-export enum QueueActionType {
-  CALL_PRESENT = 'call_present',
-  MARK_ABSENT = 'mark_absent',
-  LATE_ARRIVAL = 'late_arrival',
-  EMERGENCY = 'emergency',
-  REORDER = 'reorder',
-  SWAP = 'swap',
-  FORCE_ADD = 'force_add',
-  PRIORITY_BOOST = 'priority_boost',
-}
-
-export enum QueueMode {
-  SLOTTED = 'slotted',
-  FLUID = 'fluid',
-  HYBRID = 'hybrid',
-}
+// These enums are owned by @queuemed/core (the SSOT). Imported for local use in
+// the model interfaces below AND re-exported so existing web consumers keep their
+// `QueueModels` import path. Unifying the enum identity (web copies were
+// member-identical) retires the web↔core type divergence.
+import {
+  AppointmentStatus,
+  PaymentStatus,
+  AppointmentType,
+  SkipReason,
+  QueueActionType,
+  QueueMode,
+} from '@queuemed/core';
+export { AppointmentStatus, PaymentStatus, AppointmentType, SkipReason, QueueActionType, QueueMode };
 
 export type QueueScopeMode = 'clinic' | 'provider' | 'restricted';
 

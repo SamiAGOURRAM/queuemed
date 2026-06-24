@@ -58,7 +58,10 @@ const coreCallSpecificMock = vi.hoisted(() => vi.fn());
 const coreGetTokenMock = vi.hoisted(() => vi.fn());
 const corePublicStatusMock = vi.hoisted(() => vi.fn());
 const coreCreateAppointmentMock = vi.hoisted(() => vi.fn());
-vi.mock('@queuemed/core', () => ({
+// Spread the real module so core's enums/types (now re-exported by QueueModels)
+// survive the mock; only createServiceContainer is overridden with stubs.
+vi.mock('@queuemed/core', async (importActual) => ({
+  ...(await importActual<typeof import('@queuemed/core')>()),
   createServiceContainer: () => ({
     queue: {
       reorderQueue: coreReorderMock,
