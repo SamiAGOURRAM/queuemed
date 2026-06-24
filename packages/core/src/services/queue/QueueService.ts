@@ -15,6 +15,9 @@ import {
   type ReorderQueueDTO,
   type MarkAbsentDTO,
   type ResolveAbsentDTO,
+  type QueueBreakState,
+  type StartQueueBreakDTO,
+  type EndQueueBreakDTO,
 } from '../../types.js';
 import { NotFoundError, BusinessRuleError, ConflictError, ValidationError } from '../../errors.js';
 import { QueueStrategyFactory } from './strategies/QueueStrategy.js';
@@ -595,6 +598,66 @@ export class QueueService extends BaseService {
 
       this.logger.info('Appointment auto-marked as no-show', { appointmentId, previousStatus });
       return updated;
+    });
+  }
+
+  // ==========================================================================
+  // STAFF QUEUE BREAKS
+  // Domain validation + RPC orchestration shared by the web UI and the agent.
+  // ==========================================================================
+
+  /** Read the active staff queue break (null if none). */
+  async getActiveQueueBreak(clinicId: string, staffId: string): Promise<QueueBreakState | null> {
+    return this.executeWithLogging('getActiveQueueBreak', {
+      service: 'QueueService',
+      useCase: 'queue::getActiveBreak',
+      clinicId,
+      staffId,
+    }, async () => {
+      if (!clinicId?.trim() || !staffId?.trim()) {
+        throw new ValidationError('Clinic ID and staff ID are required to read break status');
+      }
+      return this.repository.getActiveQueueBreak(clinicId, staffId);
+    });
+  }
+
+  /** Start a staff queue break (1–180 minutes). */
+  async startQueueBreak(dto: StartQueueBreakDTO): Promise<QueueBreakState> {
+    return this.executeWithLogging('startQueueBreak', {
+      service: 'QueueService',
+      useCase: 'queue::startBreak',
+      clinicId: dto.clinicId,
+      staffId: dto.staffId,
+    }, async () => {
+      if (!dto.clinicId?.trim() || !dto.staffId?.trim() || !dto.performedBy?.trim()) {
+        throw new ValidationError('Clinic ID, staff ID, and performedBy are required to start a break');
+      }
+      if (!Number.isFinite(dto.durationMinutes) || dto.durationMinutes < 1 || dto.durationMinutes > 180) {
+        throw new ValidationError('Break duration must be between 1 and 180 minutes');
+      }
+      return this.repository.startQueueBreak(
+        dto.clinicId,
+        dto.staffId,
+        dto.durationMinutes,
+        dto.performedBy,
+        dto.reason,
+        dto.pushSchedule ?? true
+      );
+    });
+  }
+
+  /** End the active staff queue break (null if none was active). */
+  async endQueueBreak(dto: EndQueueBreakDTO): Promise<QueueBreakState | null> {
+    return this.executeWithLogging('endQueueBreak', {
+      service: 'QueueService',
+      useCase: 'queue::endBreak',
+      clinicId: dto.clinicId,
+      staffId: dto.staffId,
+    }, async () => {
+      if (!dto.clinicId?.trim() || !dto.staffId?.trim() || !dto.performedBy?.trim()) {
+        throw new ValidationError('Clinic ID, staff ID, and performedBy are required to end a break');
+      }
+      return this.repository.endQueueBreak(dto.clinicId, dto.staffId, dto.performedBy, dto.reason);
     });
   }
 

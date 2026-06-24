@@ -240,6 +240,43 @@ export interface AbsentPatient {
 }
 
 /**
+ * State of a staff queue break (the `start/end/get_active_queue_break` RPCs
+ * return this shape as JSON). Times are ISO strings.
+ */
+export interface QueueBreakState {
+  breakId: string;
+  clinicId: string;
+  staffId: string;
+  startedBy: string;
+  reason?: string | null;
+  durationMinutes: number;
+  startedAt: string;
+  endsAt: string;
+  endedAt?: string | null;
+  remainingSeconds: number;
+  pushedSchedule: boolean;
+  shiftedAppointmentsCount: number;
+}
+
+/** Input for starting a staff queue break. */
+export interface StartQueueBreakDTO {
+  clinicId: string;
+  staffId: string;
+  durationMinutes: number;
+  performedBy: string;
+  reason?: string;
+  pushSchedule?: boolean;
+}
+
+/** Input for ending a staff queue break. */
+export interface EndQueueBreakDTO {
+  clinicId: string;
+  staffId: string;
+  performedBy: string;
+  reason?: string;
+}
+
+/**
  * Manual queue-action types, recorded in the `queue_overrides` audit trail.
  * Mirrors the web enum so staff queue operations are auditable from core.
  */

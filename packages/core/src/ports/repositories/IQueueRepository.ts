@@ -12,6 +12,7 @@ import type {
   QueueActionType,
   UpdateQueueEntryDTO,
   AbsentPatient,
+  QueueBreakState,
 } from '../../types.js';
 
 /** Audit-trail record for a manual queue action (e.g. reorder). */
@@ -69,6 +70,27 @@ export interface IQueueRepository {
 
   /** Mark the active absent record auto-cancelled after grace expiry. Returns false if no active record. */
   markAbsentPatientAutoCancelled(appointmentId: string): Promise<boolean>;
+
+  /** Start a staff queue break (RPC). Returns the new break state. */
+  startQueueBreak(
+    clinicId: string,
+    staffId: string,
+    durationMinutes: number,
+    performedBy: string,
+    reason?: string,
+    pushSchedule?: boolean,
+  ): Promise<QueueBreakState>;
+
+  /** End the active staff queue break (RPC). Returns null if none was active. */
+  endQueueBreak(
+    clinicId: string,
+    staffId: string,
+    performedBy: string,
+    reason?: string,
+  ): Promise<QueueBreakState | null>;
+
+  /** Read the active staff queue break (RPC). Returns null if none active. */
+  getActiveQueueBreak(clinicId: string, staffId: string): Promise<QueueBreakState | null>;
 
   /** Record a manual queue action in the `queue_overrides` audit trail. */
   createQueueOverride(input: QueueOverrideInput): Promise<void>;

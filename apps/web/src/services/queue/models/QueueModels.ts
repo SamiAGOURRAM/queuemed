@@ -6,7 +6,14 @@
 // The presence-lifecycle contract is owned by @queuemed/core (the SSOT shared
 // with the AI agent). Re-export from core so web has a single definition — these
 // were duplicated here before the lifecycle moved to core.
-export type { MarkAbsentDTO, ResolveAbsentDTO, AbsentPatient } from '@queuemed/core';
+export type {
+  MarkAbsentDTO,
+  ResolveAbsentDTO,
+  AbsentPatient,
+  QueueBreakState,
+  StartQueueBreakDTO,
+  EndQueueBreakDTO,
+} from '@queuemed/core';
 
 // ============================================
 // ENUMS & TYPES (matching database schema)
@@ -251,21 +258,6 @@ export interface QueueSummary {
   currentQueueLength: number;
 }
 
-export interface QueueBreakState {
-  breakId: string;
-  clinicId: string;
-  staffId: string;
-  startedBy: string;
-  reason?: string | null;
-  durationMinutes: number;
-  startedAt: string;
-  endsAt: string;
-  endedAt?: string | null;
-  remainingSeconds: number;
-  pushedSchedule: boolean;
-  shiftedAppointmentsCount: number;
-}
-
 export interface PublicQueueStatus {
   appointmentId: string;
   clinicId: string;
@@ -472,22 +464,6 @@ export interface CallSpecificPatientDTO {
   resourceId?: string;
   useClinicWide?: boolean;
   allowedStaffIds?: string[];
-}
-
-export interface StartQueueBreakDTO {
-  clinicId: string;
-  staffId: string;
-  durationMinutes: number;
-  performedBy: string;
-  reason?: string;
-  pushSchedule?: boolean;
-}
-
-export interface EndQueueBreakDTO {
-  clinicId: string;
-  staffId: string;
-  performedBy: string;
-  reason?: string;
 }
 
 /**

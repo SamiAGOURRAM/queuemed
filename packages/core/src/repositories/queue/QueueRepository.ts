@@ -16,8 +16,9 @@ import {
   type PaymentStatus,
   type UpdateQueueEntryDTO,
   type AbsentPatient,
+  type QueueBreakState,
 } from '../../types.js';
-import { NotFoundError, ValidationError } from '../../errors.js';
+import { NotFoundError, ValidationError, DatabaseError } from '../../errors.js';
 
 type AppointmentUpdate = Database['public']['Tables']['appointments']['Update'];
 type AbsentPatientRow = Database['public']['Tables']['absent_patients']['Row'];
@@ -458,6 +459,77 @@ export class QueueRepository extends BaseRepository implements IQueueRepository 
   }
 
   /**
+   * Start a staff queue break via the real `start_queue_break` RPC.
+   */
+  async startQueueBreak(
+    clinicId: string,
+    staffId: string,
+    durationMinutes: number,
+    performedBy: string,
+    reason?: string,
+    pushSchedule = true,
+  ): Promise<QueueBreakState> {
+    const data = await this.executeRpc<unknown>(
+      'start_queue_break',
+      {
+        p_clinic_id: clinicId,
+        p_staff_id: staffId,
+        p_duration_minutes: durationMinutes,
+        p_reason: reason ?? null,
+        p_push_schedule: pushSchedule,
+        p_performed_by: performedBy,
+      },
+      'Failed to start queue break',
+    );
+    if (!data) {
+      throw new DatabaseError('Failed to start queue break: empty RPC result');
+    }
+    return this.mapToQueueBreakState(data);
+  }
+
+  /**
+   * End the active staff queue break via the real `end_queue_break` RPC.
+   * Returns null when there was no active break to end.
+   */
+  async endQueueBreak(
+    clinicId: string,
+    staffId: string,
+    performedBy: string,
+    reason?: string,
+  ): Promise<QueueBreakState | null> {
+    const data = await this.executeRpc<unknown>(
+      'end_queue_break',
+      {
+        p_clinic_id: clinicId,
+        p_staff_id: staffId,
+        p_reason: reason ?? null,
+        p_performed_by: performedBy,
+      },
+      'Failed to end queue break',
+    );
+    if (!data) {
+      return null;
+    }
+    return this.mapToQueueBreakState(data);
+  }
+
+  /**
+   * Read the active staff queue break via the real `get_active_queue_break` RPC.
+   * Returns null when no break is active.
+   */
+  async getActiveQueueBreak(clinicId: string, staffId: string): Promise<QueueBreakState | null> {
+    const data = await this.executeRpc<unknown>(
+      'get_active_queue_break',
+      { p_clinic_id: clinicId, p_staff_id: staffId },
+      'Failed to fetch active queue break',
+    );
+    if (!data) {
+      return null;
+    }
+    return this.mapToQueueBreakState(data);
+  }
+
+  /**
    * Record a manual queue action in the `queue_overrides` audit trail.
    * `performedBy` must be a valid profile id (enforced by the table FK);
    * the caller supplies it from the authenticated staff context.
@@ -594,6 +666,46 @@ export class QueueRepository extends BaseRepository implements IQueueRepository 
       autoCancelled: row.auto_cancelled ?? false,
       createdAt: row.created_at ? new Date(row.created_at) : new Date(),
       updatedAt: row.updated_at ? new Date(row.updated_at) : new Date(),
+    };
+  }
+
+  /**
+   * Map a queue-break RPC payload (JSON object) to QueueBreakState.
+   */
+  private mapToQueueBreakState(payload: unknown): QueueBreakState {
+    if (!payload || typeof payload !== 'object' || Array.isArray(payload)) {
+      throw new DatabaseError('Invalid queue break payload from RPC');
+    }
+
+    const row = payload as Record<string, unknown>;
+    const breakId = typeof row.breakId === 'string' ? row.breakId : '';
+    const clinicId = typeof row.clinicId === 'string' ? row.clinicId : '';
+    const staffId = typeof row.staffId === 'string' ? row.staffId : '';
+    const startedBy = typeof row.startedBy === 'string' ? row.startedBy : '';
+    const startedAt = typeof row.startedAt === 'string' ? row.startedAt : '';
+    const endsAt = typeof row.endsAt === 'string' ? row.endsAt : '';
+
+    if (!breakId || !clinicId || !staffId || !startedBy || !startedAt || !endsAt) {
+      throw new DatabaseError('Invalid queue break payload: missing required fields');
+    }
+
+    const durationMinutesRaw = Number(row.durationMinutes ?? 0);
+    const remainingSecondsRaw = Number(row.remainingSeconds ?? 0);
+    const shiftedCountRaw = Number(row.shiftedAppointmentsCount ?? 0);
+
+    return {
+      breakId,
+      clinicId,
+      staffId,
+      startedBy,
+      reason: typeof row.reason === 'string' ? row.reason : null,
+      durationMinutes: Number.isFinite(durationMinutesRaw) ? durationMinutesRaw : 0,
+      startedAt,
+      endsAt,
+      endedAt: typeof row.endedAt === 'string' ? row.endedAt : null,
+      remainingSeconds: Number.isFinite(remainingSecondsRaw) ? remainingSecondsRaw : 0,
+      pushedSchedule: row.pushedSchedule === true,
+      shiftedAppointmentsCount: Number.isFinite(shiftedCountRaw) ? shiftedCountRaw : 0,
     };
   }
 }

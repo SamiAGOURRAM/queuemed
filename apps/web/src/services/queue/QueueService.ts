@@ -429,50 +429,19 @@ export class QueueService {
     return updatedEntry;
   }
 
-  async getActiveQueueBreak(clinicId: string, staffId: string): Promise<QueueBreakState | null> {
-    if (!clinicId?.trim() || !staffId?.trim()) {
-      throw new ValidationError('Clinic ID and staff ID are required to read break status');
-    }
+  // Staff queue breaks: domain validation + RPC orchestration are owned by core
+  // (SSOT). Thin delegations — QueueBreakState is re-exported from core so no cast.
 
-    return this.repository.getActiveQueueBreak(clinicId, staffId);
+  async getActiveQueueBreak(clinicId: string, staffId: string): Promise<QueueBreakState | null> {
+    return coreQueue.getActiveQueueBreak(clinicId, staffId);
   }
 
   async startQueueBreak(dto: StartQueueBreakDTO): Promise<QueueBreakState> {
-    logger.info('Starting queue break', {
-      clinicId: dto.clinicId,
-      staffId: dto.staffId,
-      durationMinutes: dto.durationMinutes,
-    });
-
-    if (!dto.clinicId?.trim() || !dto.staffId?.trim() || !dto.performedBy?.trim()) {
-      throw new ValidationError('Clinic ID, staff ID, and performedBy are required to start a break');
-    }
-
-    if (!Number.isFinite(dto.durationMinutes) || dto.durationMinutes < 1 || dto.durationMinutes > 180) {
-      throw new ValidationError('Break duration must be between 1 and 180 minutes');
-    }
-
-    return this.repository.startQueueBreak(
-      dto.clinicId,
-      dto.staffId,
-      dto.durationMinutes,
-      dto.performedBy,
-      dto.reason,
-      dto.pushSchedule ?? true
-    );
+    return coreQueue.startQueueBreak(dto);
   }
 
   async endQueueBreak(dto: EndQueueBreakDTO): Promise<QueueBreakState | null> {
-    logger.info('Ending queue break', {
-      clinicId: dto.clinicId,
-      staffId: dto.staffId,
-    });
-
-    if (!dto.clinicId?.trim() || !dto.staffId?.trim() || !dto.performedBy?.trim()) {
-      throw new ValidationError('Clinic ID, staff ID, and performedBy are required to end a break');
-    }
-
-    return this.repository.endQueueBreak(dto.clinicId, dto.staffId, dto.performedBy, dto.reason);
+    return coreQueue.endQueueBreak(dto);
   }
 
   // The presence/absence lifecycle (guards, transitions, absent_patients record,

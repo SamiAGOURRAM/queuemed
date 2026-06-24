@@ -48,6 +48,9 @@ const coreMarkAbsentMock = vi.hoisted(() => vi.fn());
 const coreMarkReturnedMock = vi.hoisted(() => vi.fn());
 const coreResolveAbsentMock = vi.hoisted(() => vi.fn());
 const coreAutoNoShowMock = vi.hoisted(() => vi.fn());
+const coreStartBreakMock = vi.hoisted(() => vi.fn());
+const coreEndBreakMock = vi.hoisted(() => vi.fn());
+const coreGetActiveBreakMock = vi.hoisted(() => vi.fn());
 vi.mock('@queuemed/core', () => ({
   createServiceContainer: () => ({
     queue: {
@@ -58,6 +61,9 @@ vi.mock('@queuemed/core', () => ({
       markPatientReturned: coreMarkReturnedMock,
       resolveAbsentAppointment: coreResolveAbsentMock,
       autoMarkNoShow: coreAutoNoShowMock,
+      startQueueBreak: coreStartBreakMock,
+      endQueueBreak: coreEndBreakMock,
+      getActiveQueueBreak: coreGetActiveBreakMock,
     },
   }),
 }));
@@ -547,75 +553,44 @@ describe('QueueService', () => {
     });
   });
 
+  // Queue breaks now live in @queuemed/core (validation + RPC orchestration are
+  // the SSOT). Web delegates; rules are covered by core's QueueService.breaks.test.ts.
   describe('queue break mode', () => {
-    it('should start queue break with validated payload', async () => {
-      const breakState = {
-        breakId: 'break-1',
-        clinicId: 'clinic-123',
-        staffId: 'staff-123',
-        startedBy: 'user-123',
-        reason: 'Doctor break',
-        durationMinutes: 15,
-        startedAt: '2026-01-01T10:00:00.000Z',
-        endsAt: '2026-01-01T10:15:00.000Z',
-        remainingSeconds: 900,
-        pushedSchedule: true,
-        shiftedAppointmentsCount: 2,
-      };
-
-      mockRepository.startQueueBreak = vi.fn().mockResolvedValue(breakState);
-
-      const result = await service.startQueueBreak({
+    it('delegates startQueueBreak to core with the dto', async () => {
+      const breakState = { breakId: 'break-1' };
+      const dto = {
         clinicId: 'clinic-123',
         staffId: 'staff-123',
         durationMinutes: 15,
         performedBy: 'user-123',
         reason: 'Doctor break',
-      });
-
-      expect(result).toEqual(breakState);
-      expect(mockRepository.startQueueBreak).toHaveBeenCalledWith(
-        'clinic-123',
-        'staff-123',
-        15,
-        'user-123',
-        'Doctor break',
-        true
-      );
-    });
-
-    it('should throw ValidationError for invalid break duration', async () => {
-      await expect(
-        service.startQueueBreak({
-          clinicId: 'clinic-123',
-          staffId: 'staff-123',
-          durationMinutes: 0,
-          performedBy: 'user-123',
-        })
-      ).rejects.toThrow(ValidationError);
-    });
-
-    it('should fetch active break state', async () => {
-      const breakState = {
-        breakId: 'break-1',
-        clinicId: 'clinic-123',
-        staffId: 'staff-123',
-        startedBy: 'user-123',
-        reason: null,
-        durationMinutes: 15,
-        startedAt: '2026-01-01T10:00:00.000Z',
-        endsAt: '2026-01-01T10:15:00.000Z',
-        remainingSeconds: 300,
-        pushedSchedule: true,
-        shiftedAppointmentsCount: 1,
       };
+      coreStartBreakMock.mockResolvedValue(breakState);
 
-      mockRepository.getActiveQueueBreak = vi.fn().mockResolvedValue(breakState);
+      const result = await service.startQueueBreak(dto);
+
+      expect(coreStartBreakMock).toHaveBeenCalledWith(dto);
+      expect(result).toBe(breakState);
+    });
+
+    it('delegates endQueueBreak to core with the dto', async () => {
+      const dto = { clinicId: 'clinic-123', staffId: 'staff-123', performedBy: 'user-123' };
+      coreEndBreakMock.mockResolvedValue(null);
+
+      const result = await service.endQueueBreak(dto);
+
+      expect(coreEndBreakMock).toHaveBeenCalledWith(dto);
+      expect(result).toBeNull();
+    });
+
+    it('delegates getActiveQueueBreak to core', async () => {
+      const breakState = { breakId: 'break-1' };
+      coreGetActiveBreakMock.mockResolvedValue(breakState);
 
       const result = await service.getActiveQueueBreak('clinic-123', 'staff-123');
 
-      expect(result).toEqual(breakState);
-      expect(mockRepository.getActiveQueueBreak).toHaveBeenCalledWith('clinic-123', 'staff-123');
+      expect(coreGetActiveBreakMock).toHaveBeenCalledWith('clinic-123', 'staff-123');
+      expect(result).toBe(breakState);
     });
   });
 
