@@ -440,9 +440,8 @@ export class QueueService {
   // The presence/absence lifecycle (guards, transitions, absent_patients record,
   // audit, events) is owned by @queuemed/core (the SSOT shared with the AI agent)
   // so the web UI and the agent enforce identical behavior. These are thin
-  // delegations — no domain logic lives here. The boundary cast mirrors
-  // reorderQueue: core's QueueEntry is a structural subset of the web model
-  // (same runtime fields).
+  // delegations — no domain logic lives here, and no boundary cast is needed:
+  // web re-exports core's Patient, so core's QueueEntry assigns directly.
 
   /**
    * Marks a patient as physically present (ready to be called). Delegates to core.
@@ -452,7 +451,7 @@ export class QueueService {
     performedBy: string,
     allowedStaffIds?: string[]
   ): Promise<QueueEntry> {
-    return (await coreQueue.markPatientPresent(appointmentId, performedBy, allowedStaffIds)) as unknown as QueueEntry;
+    return coreQueue.markPatientPresent(appointmentId, performedBy, allowedStaffIds);
   }
 
   /**
@@ -463,14 +462,14 @@ export class QueueService {
     performedBy: string,
     allowedStaffIds?: string[]
   ): Promise<QueueEntry> {
-    return (await coreQueue.markPatientNotPresent(appointmentId, performedBy, allowedStaffIds)) as unknown as QueueEntry;
+    return coreQueue.markPatientNotPresent(appointmentId, performedBy, allowedStaffIds);
   }
 
   /**
    * Marks a patient as absent. Delegates to core (SSOT).
    */
   async markPatientAbsent(dto: MarkAbsentDTO): Promise<QueueEntry> {
-    return (await coreQueue.markPatientAbsent(dto)) as unknown as QueueEntry;
+    return coreQueue.markPatientAbsent(dto);
   }
 
   /**
@@ -481,14 +480,14 @@ export class QueueService {
     performedBy: string,
     allowedStaffIds?: string[]
   ): Promise<QueueEntry> {
-    return (await coreQueue.markPatientReturned(appointmentId, performedBy, allowedStaffIds)) as unknown as QueueEntry;
+    return coreQueue.markPatientReturned(appointmentId, performedBy, allowedStaffIds);
   }
 
   /**
    * Resolves an absent appointment (rebook vs waitlist). Delegates to core (SSOT).
    */
   async resolveAbsentAppointment(dto: ResolveAbsentDTO): Promise<QueueEntry> {
-    return (await coreQueue.resolveAbsentAppointment(dto)) as unknown as QueueEntry;
+    return coreQueue.resolveAbsentAppointment(dto);
   }
 
   /**
@@ -499,7 +498,7 @@ export class QueueService {
     appointmentId: string,
     performedBy = 'system_no_show_detector'
   ): Promise<QueueEntry | null> {
-    return (await coreQueue.autoMarkNoShow(appointmentId, performedBy)) as unknown as QueueEntry | null;
+    return coreQueue.autoMarkNoShow(appointmentId, performedBy);
   }
 
   /**
@@ -512,7 +511,7 @@ export class QueueService {
     performedBy: string,
     allowedStaffIds?: string[]
   ): Promise<QueueEntry> {
-    return (await coreQueue.completeAppointment(appointmentId, performedBy, allowedStaffIds)) as unknown as QueueEntry;
+    return coreQueue.completeAppointment(appointmentId, performedBy, allowedStaffIds);
   }
 
   /** Payment-status update: scope guard + RPC live in core (SSOT). Thin delegation. */
@@ -520,7 +519,7 @@ export class QueueService {
     dto: UpdateAppointmentPaymentDTO,
     allowedStaffIds?: string[]
   ): Promise<QueueEntry> {
-    return (await coreQueue.updateAppointmentPaymentStatus(dto, allowedStaffIds)) as unknown as QueueEntry;
+    return coreQueue.updateAppointmentPaymentStatus(dto, allowedStaffIds);
   }
 
   /**
@@ -535,9 +534,8 @@ export class QueueService {
 
     // Delegate the business rules + audit override to core (SSOT). Core enforces
     // staff-scope, validates the position, writes the queue_overrides row, and
-    // returns the updated entry. Cast at the boundary: core's QueueEntry is a
-    // structural subset of the web model (same runtime fields).
-    const updatedEntry = (await coreQueue.reorderQueue(dto)) as unknown as QueueEntry;
+    // returns the updated entry (assigns directly — web re-exports core's Patient).
+    const updatedEntry = await coreQueue.reorderQueue(dto);
 
     // Re-publish on the web event bus so existing UI subscribers still react.
     // Preserve prior behavior: only emit when the position actually changed.

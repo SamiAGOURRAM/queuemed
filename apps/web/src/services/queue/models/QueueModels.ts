@@ -16,6 +16,13 @@ export type {
   UpdateAppointmentPaymentDTO,
 } from '@queuemed/core';
 
+// Patient entity is owned by core (SSOT). The local copy diverged only by an
+// unused `dateOfBirth: Date` (core uses the DB-accurate `string`), which forced
+// the `as unknown as QueueEntry` casts on every delegation — unifying kills both.
+// Imported (not just re-exported) so QueueEntry.patient can reference it locally.
+import type { Patient } from '@queuemed/core';
+export type { Patient };
+
 // ============================================
 // ENUMS & TYPES (matching database schema)
 // ============================================
@@ -97,17 +104,6 @@ export enum WaitlistStatus {
 // ============================================
 // DOMAIN ENTITIES
 // ============================================
-
-/**
- * Patient Information
- */
-export interface Patient {
-  id: string;
-  fullName: string;
-  phoneNumber?: string;
-  email?: string;
-  dateOfBirth?: Date;
-}
 
 /**
  * Clinic Information (optional relation on queue entries)
