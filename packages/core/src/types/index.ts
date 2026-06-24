@@ -144,6 +144,18 @@ export interface QueueResource {
 }
 
 /**
+ * Lightweight clinic display info carried on a QueueEntry relation (id + a few
+ * display fields), distinct from the full `Clinic` aggregate — a queue entry
+ * never needs the whole clinic record, and mappers only populate these.
+ */
+export interface ClinicSummary {
+  id: string;
+  name?: string;
+  specialty?: string;
+  city?: string;
+}
+
+/**
  * Canonical queue entry (adopted from the web model). Date fields are real
  * Date objects — INVARIANT: a QueueEntry is only ever constructed by the
  * repository mapper from DB rows, never re-hydrated from JSON (Date fields
@@ -194,7 +206,7 @@ export interface QueueEntry {
 
   // Relations (optional - populated on demand)
   patient?: Patient;
-  clinic?: Clinic;
+  clinic?: ClinicSummary;
   resourceId?: string;
   resource?: QueueResource;
 }

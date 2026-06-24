@@ -62,14 +62,7 @@ export class QueueService {
   ): Promise<{ queue_mode: QueueMode; schedule: QueueEntry[] }> {
     // Delegates to @queuemed/core (SSOT). The scope-aware RPCs + mapping live in
     // core's QueueRepository so the UI and the AI agent run identical reads.
-    // Boundary cast: web/core QueueEntry/QueueMode unify in Phase 5 (kills this cast).
-    return (await coreQueue.getDailySchedule(
-      staffId,
-      targetDate,
-      useClinicWide,
-      allowedStaffIds,
-      clinicId
-    )) as unknown as { queue_mode: QueueMode; schedule: QueueEntry[] };
+    return coreQueue.getDailySchedule(staffId, targetDate, useClinicWide, allowedStaffIds, clinicId);
   }
   
   /**
@@ -106,7 +99,7 @@ export class QueueService {
 
   async getPublicQueueStatus(token: string): Promise<PublicQueueStatus | null> {
     // Boundary cast retired in Phase 5 when web/core enums unify.
-    return (await coreQueue.getPublicQueueStatus(token)) as unknown as PublicQueueStatus | null;
+    return coreQueue.getPublicQueueStatus(token);
   }
 
   /**
@@ -128,8 +121,7 @@ export class QueueService {
     // Delegates to @queuemed/core (SSOT): validation, create_queue_entry RPC,
     // post-create metadata flags, and the patient-added event all live in core
     // (shared event bus) so the UI and the AI agent create appointments identically.
-    // Boundary cast retired in Phase 5 when web/core QueueEntry unify.
-    return (await coreQueue.createAppointment(dto)) as unknown as QueueEntry;
+    return coreQueue.createAppointment(dto);
   }
   
   /**
@@ -259,8 +251,7 @@ export class QueueService {
     // Delegates to @queuemed/core (SSOT). Validation, presence/scope guards, the
     // in-progress block (via scope-aware schedule), atomic call, audit + event
     // all live in core so the UI and the AI agent run identical rules.
-    // Boundary cast retired in Phase 5 when web/core QueueEntry unify.
-    return (await coreQueue.callSpecificPatient(dto)) as unknown as QueueEntry;
+    return coreQueue.callSpecificPatient(dto);
   }
 
   // Staff queue breaks: domain validation + RPC orchestration are owned by core

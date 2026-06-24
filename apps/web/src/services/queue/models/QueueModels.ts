@@ -65,21 +65,10 @@ export enum WaitlistStatus {
 // DOMAIN ENTITIES
 // ============================================
 
-/**
- * Clinic Information (optional relation on queue entries)
- */
-export interface Clinic {
-  id: string;
-  name?: string;
-  specialty?: string;
-  city?: string;
-}
-
-export interface QueueResource {
-  id: string;
-  name: string;
-  resourceType: string;
-}
+// Clinic relation summary + resource relation are owned by core (SSOT). The
+// queue entry's `clinic` is a lightweight ClinicSummary (id + display fields),
+// re-exported here as `Clinic` for the existing web import path.
+export type { ClinicSummary as Clinic, QueueResource } from '@queuemed/core';
 
 export interface ClinicResourceAvailability {
   id: string;
@@ -93,58 +82,12 @@ export interface ClinicResourceAvailability {
   isOccupied: boolean;
 }
 
-/**
- * Queue Entry (Appointment in Queue Context)
- */
-export interface QueueEntry {
-  id: string;
-  clinicId: string;
-  patientId: string;
-  staffId?: string;
-  appointmentDate: Date;
-  scheduledTime?: string;
-  queuePosition: number;
-  originalQueuePosition?: number;
-  status: AppointmentStatus;
-  appointmentType: AppointmentType;
-  isWalkIn?: boolean;
-  isPresent: boolean;
-  markedAbsentAt?: Date;
-  returnedAt?: Date;
-  skipCount: number;
-  skipReason?: SkipReason;
-  overrideBy?: string;
-  checkedInAt?: Date; // Set when staff calls "Call Next" (patient enters consultation room)
-  actualEndTime?: Date; // Set when staff completes appointment
-  billingAmount?: number;
-  currency?: string;
-  paymentStatus?: PaymentStatus;
-  paidAt?: Date;
-  paymentMethod?: string;
-  estimatedDurationMinutes?: number;
-  estimatedWaitTime?: number;
-  predictionMode?: EstimationMode;
-  predictionConfidence?: number;
-  predictedStartTime?: Date;
-  etaSource?: EstimationMode;
-  etaUpdatedAt?: Date;
-  createdAt: Date;
-  updatedAt: Date;
-
-  // Smart Queue Logic Fields (RFC)
-  priorityScore?: number;
-  isGapFiller?: boolean;
-  promotedFromWaitlist?: boolean;
-  queueStatusToken?: string;
-  lateArrivalConverted?: boolean;
-  originalSlotTime?: Date;
-
-  // Relations (optional - populated on demand)
-  patient?: Patient;
-  clinic?: Clinic;
-  resourceId?: string;
-  resource?: QueueResource;
-}
+// QueueEntry is the canonical queue model owned by @queuemed/core (SSOT shared
+// with the AI agent). Imported for local use in the DTOs below AND re-exported so
+// existing web imports keep working; unifying it (web copy was field-identical)
+// retires the `as unknown as QueueEntry` boundary casts on every core delegation.
+import type { QueueEntry } from '@queuemed/core';
+export type { QueueEntry };
 
 /**
  * Waitlist Entry (RFC)
