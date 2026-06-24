@@ -23,7 +23,6 @@ import {
   EndQueueBreakDTO,
   ReorderQueueDTO,
   AppointmentStatus,
-  PaymentStatus,
   QueueMode,
   QueueActionType,
   WaitTimePredictionRecord,
@@ -510,133 +509,16 @@ export class QueueService {
   }
 
   /**
-   * Completes an appointment. Logic is preserved.
-   * Now also calculates and stores actual wait time for ML training.
+   * Completes an appointment (status, actual end-time/duration, zero-amount
+   * auto-pay, ML wait-time label). Domain logic + event live in core (SSOT);
+   * this is a thin delegation.
    */
   async completeAppointment(
     appointmentId: string,
     performedBy: string,
     allowedStaffIds?: string[]
   ): Promise<QueueEntry> {
-    logger.info('Completing appointment', { appointmentId });
-
-    const entry = await this.getQueueEntry(appointmentId);
-    this.assertEntryWithinStaffScope(entry, allowedStaffIds);
-    if (entry.status === AppointmentStatus.COMPLETED) throw new ConflictError('Appointment is already completed');
-
-    const previousStatus = entry.status;
-    const now = new Date();
-    
-    // Calculate actual wait time (LABEL for ML training)
-    // Wait time = time from scheduled start to check-in (when patient entered)
-    // Since checked_in_at is set when staff calls "Call Next", it represents entry time
-    let actualWaitTime: number | null = null;
-    
-    logger.debug('Calculating wait time', {
-      appointmentId,
-      hasCheckedInAt: !!entry.checkedInAt,
-      hasScheduledTime: !!entry.scheduledTime,
-      checkedInAt: entry.checkedInAt?.toISOString(),
-      scheduledTime: entry.scheduledTime,
-    });
-
-    const scheduledDateTime = this.getScheduledDateTime(entry);
-
-    if (entry.checkedInAt && scheduledDateTime) {
-      // Wait time = time from scheduled start to actual entry (check-in)
-      const waitTimeMs = entry.checkedInAt.getTime() - scheduledDateTime.getTime();
-      actualWaitTime = Math.max(0, Math.round(waitTimeMs / 60000)); // Ensure non-negative
-      logger.info('Calculated wait time from scheduled start to check-in', { 
-        appointmentId, 
-        actualWaitTime,
-        waitTimeMs,
-        scheduledDateTime: scheduledDateTime.toISOString(),
-        checkedInAt: entry.checkedInAt.toISOString()
-      });
-    } else {
-      logger.warn('Cannot calculate wait time - missing timing data', { 
-        appointmentId,
-        hasCheckedInAt: !!entry.checkedInAt,
-        hasScheduledTime: !!entry.scheduledTime,
-        checkedInAt: entry.checkedInAt?.toISOString(),
-      });
-    }
-
-    // Calculate actual service duration
-    // Service duration = time from check-in (entry) to completion
-    let actualServiceDuration: number | null = null;
-    if (entry.checkedInAt) {
-      const durationMs = now.getTime() - entry.checkedInAt.getTime();
-      actualServiceDuration = Math.max(0, Math.round(durationMs / 60000)); // Ensure non-negative
-      logger.debug('Calculated service duration from check-in to completion', {
-        appointmentId,
-        actualServiceDuration,
-        durationMs,
-        checkedInAt: entry.checkedInAt.toISOString(),
-        now: now.toISOString(),
-      });
-    } else {
-      logger.warn('Cannot calculate service duration - missing checkedInAt', { appointmentId });
-    }
-
-    const updatedEntry = await this.repository.updateQueueEntry(appointmentId, {
-      status: AppointmentStatus.COMPLETED,
-      actualEndTime: now.toISOString(),
-      actualDuration: actualServiceDuration,
-    });
-
-    let finalizedEntry = updatedEntry;
-
-    // Automatically settle zero-amount visits as paid during completion.
-    if (
-      updatedEntry.billingAmount === 0
-      && updatedEntry.paymentStatus === PaymentStatus.UNPAID
-    ) {
-      try {
-        finalizedEntry = await this.repository.updateAppointmentPaymentStatus({
-          appointmentId,
-          paymentStatus: PaymentStatus.PAID,
-          paymentMethod: updatedEntry.paymentMethod ?? 'cash',
-          paidAt: now.toISOString(),
-        });
-      } catch (error) {
-        logger.warn('Failed to auto-set zero-amount appointment as paid', {
-          appointmentId,
-          errorMessage: error instanceof Error ? error.message : String(error),
-        });
-      }
-    }
-
-    // Store actual wait time for ML training (non-blocking - don't fail if this fails)
-    if (actualWaitTime !== null) {
-      logger.info('Storing actual wait time for ML training', {
-        appointmentId,
-        actualWaitTime,
-        actualServiceDuration: actualServiceDuration ?? null,
-      });
-      try {
-        await this.repository.recordActualWaitTime(appointmentId, {
-          actualWaitTime,
-          actualServiceDuration: actualServiceDuration ?? undefined,
-        });
-        logger.info('Successfully stored actual wait time', { appointmentId, actualWaitTime });
-      } catch (error) {
-        // Log but don't fail the completion
-        logger.error('Failed to record actual wait time, but appointment completed', error as Error, { 
-          appointmentId,
-          actualWaitTime,
-          actualServiceDuration,
-          errorMessage: error instanceof Error ? error.message : String(error),
-        });
-      }
-    } else {
-      logger.warn('Skipping wait time storage - actualWaitTime is null', { appointmentId });
-    }
-
-    const event = QueueEventFactory.createAppointmentStatusChangedEvent(finalizedEntry, previousStatus, performedBy);
-    await eventBus.publish(event);
-
-    return finalizedEntry;
+    return (await coreQueue.completeAppointment(appointmentId, performedBy, allowedStaffIds)) as unknown as QueueEntry;
   }
 
   /** Payment-status update: scope guard + RPC live in core (SSOT). Thin delegation. */
@@ -767,18 +649,6 @@ export class QueueService {
       // Return schedule without predictions on error
       return schedule;
     }
-  }
-
-  private getScheduledDateTime(entry: QueueEntry): Date | null {
-    if (!entry.scheduledTime) return null;
-
-    const dateStr = entry.appointmentDate.toISOString().split('T')[0];
-    const normalizedTime = entry.scheduledTime.length === 5
-      ? `${entry.scheduledTime}:00`
-      : entry.scheduledTime;
-
-    const scheduled = new Date(`${dateStr}T${normalizedTime}`);
-    return Number.isNaN(scheduled.getTime()) ? null : scheduled;
   }
 
   private normalizeAllowedStaffIds(allowedStaffIds?: string[]): string[] {

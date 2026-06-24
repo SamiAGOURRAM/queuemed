@@ -315,6 +315,8 @@ export class QueueRepository extends BaseRepository implements IQueueRepository 
     if (dto.skipReason !== undefined) updateObj.skip_reason = dto.skipReason;
     if (dto.markedAbsentAt !== undefined) updateObj.marked_absent_at = dto.markedAbsentAt;
     if (dto.returnedAt !== undefined) updateObj.returned_at = dto.returnedAt;
+    if (dto.actualEndTime !== undefined) updateObj.actual_end_time = dto.actualEndTime;
+    if (dto.actualDuration !== undefined) updateObj.actual_duration = dto.actualDuration;
 
     const { error } = await this.client
       .from('appointments')
@@ -528,6 +530,25 @@ export class QueueRepository extends BaseRepository implements IQueueRepository 
       return null;
     }
     return this.mapToQueueBreakState(data);
+  }
+
+  /**
+   * Record the actual wait time + service duration for ML training, via the
+   * real `record_actual_wait_time` RPC (which also computes prediction error).
+   */
+  async recordActualWaitTime(
+    appointmentId: string,
+    data: { actualWaitTime: number; actualServiceDuration?: number },
+  ): Promise<void> {
+    await this.executeRpc(
+      'record_actual_wait_time',
+      {
+        p_appointment_id: appointmentId,
+        p_actual_wait_time: data.actualWaitTime,
+        p_actual_service_duration: data.actualServiceDuration ?? null,
+      },
+      'Failed to record actual wait time',
+    );
   }
 
   /**

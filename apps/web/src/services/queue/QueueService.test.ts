@@ -51,6 +51,8 @@ const coreAutoNoShowMock = vi.hoisted(() => vi.fn());
 const coreStartBreakMock = vi.hoisted(() => vi.fn());
 const coreEndBreakMock = vi.hoisted(() => vi.fn());
 const coreGetActiveBreakMock = vi.hoisted(() => vi.fn());
+const coreCompleteMock = vi.hoisted(() => vi.fn());
+const corePaymentStatusMock = vi.hoisted(() => vi.fn());
 vi.mock('@queuemed/core', () => ({
   createServiceContainer: () => ({
     queue: {
@@ -64,6 +66,8 @@ vi.mock('@queuemed/core', () => ({
       startQueueBreak: coreStartBreakMock,
       endQueueBreak: coreEndBreakMock,
       getActiveQueueBreak: coreGetActiveBreakMock,
+      completeAppointment: coreCompleteMock,
+      updateAppointmentPaymentStatus: corePaymentStatusMock,
     },
   }),
 }));
@@ -648,94 +652,18 @@ describe('QueueService', () => {
     });
   });
 
+  // completeAppointment now lives in @queuemed/core (status transition, ML
+  // wait-time, zero-amount auto-pay, event). Web delegates; rules are covered by
+  // core's QueueService.complete.test.ts.
   describe('completeAppointment', () => {
-    it('should complete appointment and calculate wait time', async () => {
-      const appointmentId = 'app-123';
-      const performedBy = 'user-123';
-      const scheduledDate = new Date(Date.now() - 1800000); // 30 minutes ago (scheduled start)
-      const checkedInAt = new Date(Date.now() - 900000); // 15 minutes ago (when entered)
+    it('delegates to core with appointmentId/performedBy/scope', async () => {
+      const expected = createMockQueueEntry({ id: 'app-123', status: AppointmentStatus.COMPLETED });
+      coreCompleteMock.mockResolvedValue(expected);
 
-      const mockEntry = createMockQueueEntry({
-        id: appointmentId,
-        status: AppointmentStatus.IN_PROGRESS,
-        appointmentDate: scheduledDate,
-        scheduledTime: scheduledDate.toISOString().substring(11, 16),
-        checkedInAt,
-      });
+      const result = await service.completeAppointment('app-123', 'user-123');
 
-      mockRepository.getQueueEntryById = vi.fn().mockResolvedValue(mockEntry);
-      mockRepository.updateQueueEntry = vi.fn().mockResolvedValue({
-        ...mockEntry,
-        status: AppointmentStatus.COMPLETED,
-        actualEndTime: new Date(),
-      });
-      mockRepository.recordActualWaitTime = vi.fn().mockResolvedValue(undefined);
-      vi.mocked(eventBus.publish).mockResolvedValue(undefined);
-
-      const result = await service.completeAppointment(appointmentId, performedBy);
-
+      expect(coreCompleteMock).toHaveBeenCalledWith('app-123', 'user-123', undefined);
       expect(result.status).toBe(AppointmentStatus.COMPLETED);
-      expect(mockRepository.recordActualWaitTime).toHaveBeenCalled();
-      expect(eventBus.publish).toHaveBeenCalled();
-    });
-
-    it('should throw ConflictError if already completed', async () => {
-      const appointmentId = 'app-123';
-      const mockEntry = createMockQueueEntry({
-        id: appointmentId,
-        status: AppointmentStatus.COMPLETED,
-      });
-
-      mockRepository.getQueueEntryById = vi.fn().mockResolvedValue(mockEntry);
-
-      await expect(service.completeAppointment(appointmentId, 'user-123')).rejects.toThrow(
-        ConflictError
-      );
-    });
-
-    it('should auto-mark zero-amount completed appointments as paid', async () => {
-      const appointmentId = 'app-123';
-      const performedBy = 'user-123';
-      const checkedInAt = new Date(Date.now() - 600000);
-
-      const existingEntry = createMockQueueEntry({
-        id: appointmentId,
-        status: AppointmentStatus.IN_PROGRESS,
-        checkedInAt,
-      });
-
-      const completedEntry = createMockQueueEntry({
-        id: appointmentId,
-        status: AppointmentStatus.COMPLETED,
-        checkedInAt,
-        actualEndTime: new Date(),
-        billingAmount: 0,
-        paymentStatus: PaymentStatus.UNPAID,
-      });
-
-      const paidEntry = createMockQueueEntry({
-        ...completedEntry,
-        paymentStatus: PaymentStatus.PAID,
-        paymentMethod: 'cash',
-        paidAt: new Date(),
-      });
-
-      mockRepository.getQueueEntryById = vi.fn().mockResolvedValue(existingEntry);
-      mockRepository.updateQueueEntry = vi.fn().mockResolvedValue(completedEntry);
-      mockRepository.updateAppointmentPaymentStatus = vi.fn().mockResolvedValue(paidEntry);
-      mockRepository.recordActualWaitTime = vi.fn().mockResolvedValue(undefined);
-      vi.mocked(eventBus.publish).mockResolvedValue(undefined);
-
-      const result = await service.completeAppointment(appointmentId, performedBy);
-
-      expect(mockRepository.updateAppointmentPaymentStatus).toHaveBeenCalledWith(
-        expect.objectContaining({
-          appointmentId,
-          paymentStatus: PaymentStatus.PAID,
-          paymentMethod: 'cash',
-        })
-      );
-      expect(result.paymentStatus).toBe(PaymentStatus.PAID);
     });
   });
 

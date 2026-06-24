@@ -96,6 +96,12 @@ export interface IQueueRepository {
   /** Update an appointment's payment status via the RPC; returns the updated entry. */
   updateAppointmentPaymentStatus(dto: UpdateAppointmentPaymentDTO): Promise<QueueEntry>;
 
+  /** Record actual wait time + service duration for ML training (RPC). */
+  recordActualWaitTime(
+    appointmentId: string,
+    data: { actualWaitTime: number; actualServiceDuration?: number },
+  ): Promise<void>;
+
   /** Record a manual queue action in the `queue_overrides` audit trail. */
   createQueueOverride(input: QueueOverrideInput): Promise<void>;
 

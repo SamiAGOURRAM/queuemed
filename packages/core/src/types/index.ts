@@ -221,6 +221,8 @@ export interface UpdateQueueEntryDTO {
   skipReason?: SkipReason | null;
   markedAbsentAt?: string | null;
   returnedAt?: string | null;
+  actualEndTime?: string | null;
+  actualDuration?: number | null;
 }
 
 /** Input for updating an appointment's payment status (RPC-backed). */

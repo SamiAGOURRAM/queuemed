@@ -10,6 +10,7 @@ import {
   QueueActionType,
   QueueMode,
   SkipReason,
+  PaymentStatus,
   type QueueEntry,
   type CallNextPatientDTO,
   type ReorderQueueDTO,
@@ -603,6 +604,109 @@ export class QueueService extends BaseService {
   }
 
   /**
+   * Complete an appointment: marks COMPLETED, records actual end-time/duration,
+   * auto-settles zero-amount visits as paid, and stores the actual wait time for
+   * ML training (best-effort). Emits an appointment-status-changed event.
+   */
+  async completeAppointment(
+    appointmentId: string,
+    performedBy: string,
+    allowedStaffIds?: string[]
+  ): Promise<QueueEntry> {
+    return this.executeWithLogging('completeAppointment', {
+      service: 'QueueService',
+      useCase: 'queue::complete',
+      appointmentId,
+      performedBy,
+    }, async () => {
+      const entry = await this.repository.getQueueEntry(appointmentId);
+      if (!entry) {
+        throw new NotFoundError('Appointment', appointmentId);
+      }
+      this.assertEntryWithinStaffScope(entry, allowedStaffIds);
+      if (entry.status === AppointmentStatus.COMPLETED) {
+        throw new ConflictError('Appointment is already completed');
+      }
+
+      const previousStatus = entry.status;
+      const now = new Date();
+
+      // Actual wait time (ML label) = scheduled start → check-in (room entry).
+      let actualWaitTime: number | null = null;
+      const scheduledDateTime = this.getScheduledDateTime(entry);
+      if (entry.checkedInAt && scheduledDateTime) {
+        const waitTimeMs = entry.checkedInAt.getTime() - scheduledDateTime.getTime();
+        actualWaitTime = Math.max(0, Math.round(waitTimeMs / 60000));
+      }
+
+      // Service duration = check-in → completion.
+      let actualServiceDuration: number | null = null;
+      if (entry.checkedInAt) {
+        const durationMs = now.getTime() - entry.checkedInAt.getTime();
+        actualServiceDuration = Math.max(0, Math.round(durationMs / 60000));
+      }
+
+      const updatedEntry = await this.repository.updateQueueEntry(appointmentId, {
+        status: AppointmentStatus.COMPLETED,
+        actualEndTime: now.toISOString(),
+        actualDuration: actualServiceDuration,
+      });
+
+      // Auto-settle zero-amount visits as paid (non-fatal).
+      let finalizedEntry = updatedEntry;
+      if (updatedEntry.billingAmount === 0 && updatedEntry.paymentStatus === PaymentStatus.UNPAID) {
+        try {
+          finalizedEntry = await this.repository.updateAppointmentPaymentStatus({
+            appointmentId,
+            paymentStatus: PaymentStatus.PAID,
+            paymentMethod: updatedEntry.paymentMethod ?? 'cash',
+            paidAt: now.toISOString(),
+          });
+        } catch (error) {
+          this.logger.warn('Failed to auto-set zero-amount appointment as paid', {
+            appointmentId,
+            error: error instanceof Error ? error.message : String(error),
+          });
+        }
+      }
+
+      // Store the ML label (non-fatal — must not fail completion).
+      if (actualWaitTime !== null) {
+        try {
+          await this.repository.recordActualWaitTime(appointmentId, {
+            actualWaitTime,
+            actualServiceDuration: actualServiceDuration ?? undefined,
+          });
+        } catch (error) {
+          this.logger.error(
+            'Failed to record actual wait time, but appointment completed',
+            error instanceof Error ? error : new Error(String(error)),
+            { appointmentId }
+          );
+        }
+      }
+
+      await this.eventBus.publish({
+        eventId: this.eventBus.generateEventId(),
+        eventType: 'queue.appointment_status_changed',
+        timestamp: new Date(),
+        clinicId: entry.clinicId,
+        userId: performedBy,
+        payload: {
+          appointmentId: entry.id,
+          patientId: entry.patientId,
+          previousStatus,
+          newStatus: AppointmentStatus.COMPLETED,
+          performedBy,
+        },
+      });
+
+      this.logger.info('Appointment completed', { appointmentId, previousStatus });
+      return finalizedEntry;
+    });
+  }
+
+  /**
    * Update an appointment's payment status (staff action). Scoped to the
    * caller's staff when `allowedStaffIds` is provided.
    */
@@ -682,6 +786,19 @@ export class QueueService extends BaseService {
       }
       return this.repository.endQueueBreak(dto.clinicId, dto.staffId, dto.performedBy, dto.reason);
     });
+  }
+
+  /** Combine an entry's date + scheduledTime into a Date (null if no time). */
+  private getScheduledDateTime(entry: QueueEntry): Date | null {
+    if (!entry.scheduledTime) return null;
+
+    const dateStr = entry.appointmentDate.toISOString().split('T')[0];
+    const normalizedTime = entry.scheduledTime.length === 5
+      ? `${entry.scheduledTime}:00`
+      : entry.scheduledTime;
+
+    const scheduled = new Date(`${dateStr}T${normalizedTime}`);
+    return Number.isNaN(scheduled.getTime()) ? null : scheduled;
   }
 
   private normalizeAllowedStaffIds(allowedStaffIds?: string[]): string[] {
