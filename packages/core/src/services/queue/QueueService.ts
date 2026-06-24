@@ -18,6 +18,7 @@ import {
   type QueueBreakState,
   type StartQueueBreakDTO,
   type EndQueueBreakDTO,
+  type UpdateAppointmentPaymentDTO,
 } from '../../types.js';
 import { NotFoundError, BusinessRuleError, ConflictError, ValidationError } from '../../errors.js';
 import { QueueStrategyFactory } from './strategies/QueueStrategy.js';
@@ -598,6 +599,28 @@ export class QueueService extends BaseService {
 
       this.logger.info('Appointment auto-marked as no-show', { appointmentId, previousStatus });
       return updated;
+    });
+  }
+
+  /**
+   * Update an appointment's payment status (staff action). Scoped to the
+   * caller's staff when `allowedStaffIds` is provided.
+   */
+  async updateAppointmentPaymentStatus(
+    dto: UpdateAppointmentPaymentDTO,
+    allowedStaffIds?: string[]
+  ): Promise<QueueEntry> {
+    return this.executeWithLogging('updateAppointmentPaymentStatus', {
+      service: 'QueueService',
+      useCase: 'queue::updatePaymentStatus',
+      appointmentId: dto.appointmentId,
+    }, async () => {
+      const entry = await this.repository.getQueueEntry(dto.appointmentId);
+      if (!entry) {
+        throw new NotFoundError('Appointment', dto.appointmentId);
+      }
+      this.assertEntryWithinStaffScope(entry, allowedStaffIds);
+      return this.repository.updateAppointmentPaymentStatus(dto);
     });
   }
 

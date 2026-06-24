@@ -13,6 +13,7 @@ import type {
   UpdateQueueEntryDTO,
   AbsentPatient,
   QueueBreakState,
+  UpdateAppointmentPaymentDTO,
 } from '../../types.js';
 
 /** Audit-trail record for a manual queue action (e.g. reorder). */
@@ -91,6 +92,9 @@ export interface IQueueRepository {
 
   /** Read the active staff queue break (RPC). Returns null if none active. */
   getActiveQueueBreak(clinicId: string, staffId: string): Promise<QueueBreakState | null>;
+
+  /** Update an appointment's payment status via the RPC; returns the updated entry. */
+  updateAppointmentPaymentStatus(dto: UpdateAppointmentPaymentDTO): Promise<QueueEntry>;
 
   /** Record a manual queue action in the `queue_overrides` audit trail. */
   createQueueOverride(input: QueueOverrideInput): Promise<void>;

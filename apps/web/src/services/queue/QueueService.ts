@@ -639,19 +639,12 @@ export class QueueService {
     return finalizedEntry;
   }
 
+  /** Payment-status update: scope guard + RPC live in core (SSOT). Thin delegation. */
   async updateAppointmentPaymentStatus(
     dto: UpdateAppointmentPaymentDTO,
     allowedStaffIds?: string[]
   ): Promise<QueueEntry> {
-    logger.info('Updating appointment payment status', {
-      appointmentId: dto.appointmentId,
-      paymentStatus: dto.paymentStatus,
-    });
-
-    const entry = await this.getQueueEntry(dto.appointmentId);
-    this.assertEntryWithinStaffScope(entry, allowedStaffIds);
-
-    return this.repository.updateAppointmentPaymentStatus(dto);
+    return (await coreQueue.updateAppointmentPaymentStatus(dto, allowedStaffIds)) as unknown as QueueEntry;
   }
 
   /**

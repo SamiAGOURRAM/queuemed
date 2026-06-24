@@ -17,6 +17,7 @@ import {
   type UpdateQueueEntryDTO,
   type AbsentPatient,
   type QueueBreakState,
+  type UpdateAppointmentPaymentDTO,
 } from '../../types.js';
 import { NotFoundError, ValidationError, DatabaseError } from '../../errors.js';
 
@@ -527,6 +528,30 @@ export class QueueRepository extends BaseRepository implements IQueueRepository 
       return null;
     }
     return this.mapToQueueBreakState(data);
+  }
+
+  /**
+   * Update an appointment's payment status via the real
+   * `update_appointment_payment_status` RPC (replaces web's `supabase as unknown`
+   * cast); returns the updated entry.
+   */
+  async updateAppointmentPaymentStatus(dto: UpdateAppointmentPaymentDTO): Promise<QueueEntry> {
+    const data = await this.executeRpc<unknown>(
+      'update_appointment_payment_status',
+      {
+        p_appointment_id: dto.appointmentId,
+        p_payment_status: dto.paymentStatus,
+        p_payment_method: dto.paymentMethod ?? null,
+        p_paid_at: dto.paidAt ?? null,
+        p_billing_amount: dto.billingAmount ?? null,
+        p_currency: dto.currency ?? null,
+      },
+      'Failed to update appointment payment status',
+    );
+    if (!data) {
+      throw new DatabaseError('Failed to update appointment payment status: empty RPC result');
+    }
+    return this.mapToQueueEntry(data as Record<string, unknown>);
   }
 
   /**

@@ -223,6 +223,16 @@ export interface UpdateQueueEntryDTO {
   returnedAt?: string | null;
 }
 
+/** Input for updating an appointment's payment status (RPC-backed). */
+export interface UpdateAppointmentPaymentDTO {
+  appointmentId: string;
+  paymentStatus: PaymentStatus;
+  paymentMethod?: string | null;
+  paidAt?: string | null;
+  billingAmount?: number;
+  currency?: string;
+}
+
 /** Absent-patient record (the `absent_patients` table). */
 export interface AbsentPatient {
   id: string;

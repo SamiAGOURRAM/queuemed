@@ -13,6 +13,7 @@ export type {
   QueueBreakState,
   StartQueueBreakDTO,
   EndQueueBreakDTO,
+  UpdateAppointmentPaymentDTO,
 } from '@queuemed/core';
 
 // ============================================
@@ -430,15 +431,6 @@ export interface UpdateQueueEntryDTO {
   paymentStatus?: PaymentStatus;
   paidAt?: string | null;
   paymentMethod?: string | null;
-}
-
-export interface UpdateAppointmentPaymentDTO {
-  appointmentId: string;
-  paymentStatus: PaymentStatus;
-  paymentMethod?: string | null;
-  paidAt?: string | null;
-  billingAmount?: number;
-  currency?: string;
 }
 
 /**
