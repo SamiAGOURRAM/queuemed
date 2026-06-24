@@ -14,6 +14,8 @@ import type {
   AbsentPatient,
   QueueBreakState,
   UpdateAppointmentPaymentDTO,
+  PublicQueueStatus,
+  CreateQueueEntryDTO,
 } from '../../types.js';
 
 /** Audit-trail record for a manual queue action (e.g. reorder). */
@@ -39,6 +41,28 @@ export interface IQueueRepository {
 
   /** Transition an appointment to in-progress (call the patient). */
   callPatient(appointmentId: string, performedBy: string): Promise<QueueEntry>;
+
+  /** Create a new appointment/queue entry via RPC (+ post-create metadata flags). */
+  createQueueEntryViaRpc(dto: CreateQueueEntryDTO): Promise<QueueEntry>;
+
+  /**
+   * Atomically transition a present, waiting patient to IN_PROGRESS.
+   * Returns `null` (not throw) when the row's state changed concurrently
+   * (no longer scheduled/waiting, or no longer present) so callers can
+   * re-read and report a precise conflict.
+   */
+  callPatientIfPresent(
+    appointmentId: string,
+    checkedInAt: string,
+    performedBy?: string,
+  ): Promise<QueueEntry | null>;
+
+  /** Assign a resource and call the patient in one RPC (resource-mode call). */
+  assignResourceAndCallPatient(
+    appointmentId: string,
+    resourceId: string | null | undefined,
+    performedBy: string,
+  ): Promise<QueueEntry>;
 
   /** Update an appointment's status (in-progress, completed, etc.). */
   updateAppointmentStatus(appointmentId: string, status: AppointmentStatus): Promise<QueueEntry>;
@@ -113,6 +137,24 @@ export interface IQueueRepository {
 
   /** Active (scheduled/waiting/in-progress) booked slots for a clinic on a date. */
   getClinicBookedSlots(clinicId: string, date: string): Promise<Array<{ id: string; scheduledTime: string }>>;
+
+  /** Generate (or fetch) the public queue-status share token for an appointment. */
+  getOrCreateQueueStatusToken(appointmentId: string): Promise<string>;
+
+  /** Resolve a public, PHI-free queue status by share token (null if invalid). */
+  getPublicQueueStatus(token: string): Promise<PublicQueueStatus | null>;
+
+  /**
+   * Scope-aware daily schedule for a staff/clinic with queue-mode metadata.
+   * Authorization is enforced by the underlying RPCs (clinic-wide vs provider scope).
+   */
+  getDailySchedule(
+    staffId: string | undefined,
+    targetDate: string,
+    useClinicWide?: boolean,
+    allowedStaffIds?: string[],
+    clinicId?: string,
+  ): Promise<{ queue_mode: QueueMode; schedule: QueueEntry[] }>;
 
   /** Subscribe to real-time queue updates for a clinic + date. Returns unsubscribe fn. */
   subscribeToQueueUpdates(

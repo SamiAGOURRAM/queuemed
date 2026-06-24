@@ -789,82 +789,9 @@ export class QueueRepository {
     }
   }
 
-  async getOrCreateQueueStatusToken(appointmentId: string): Promise<string> {
-    try {
-      logger.debug('Generating queue status token', { appointmentId });
-
-      const { data, error } = await supabase.rpc('generate_queue_status_token', {
-        p_appointment_id: appointmentId,
-      });
-
-      if (error || !data) {
-        logger.error('Failed to generate queue status token', error, { appointmentId });
-        throw new DatabaseError('Failed to generate queue status token', error);
-      }
-
-      if (typeof data !== 'string' || data.trim().length === 0) {
-        throw new DatabaseError('Invalid queue status token payload returned by RPC');
-      }
-
-      return data;
-    } catch (error) {
-      if (error instanceof DatabaseError) throw error;
-      logger.error('Unexpected error generating queue status token', error as Error, { appointmentId });
-      throw new DatabaseError('Unexpected error generating queue status token', error as Error);
-    }
-  }
-
-  async getPublicQueueStatus(token: string): Promise<PublicQueueStatus | null> {
-    try {
-      logger.debug('Fetching public queue status', { tokenLength: token.length });
-
-      const { data, error } = await supabase.rpc('get_public_queue_status', {
-        p_queue_status_token: token,
-      });
-
-      if (error) {
-        logger.error('Failed to fetch public queue status', error, { tokenLength: token.length });
-        throw new DatabaseError('Failed to fetch public queue status', error);
-      }
-
-      if (!data || typeof data !== 'object' || Array.isArray(data)) {
-        return null;
-      }
-
-      const payload = data as Record<string, unknown>;
-
-      if (
-        typeof payload.appointmentId !== 'string' ||
-        typeof payload.clinicId !== 'string' ||
-        typeof payload.clinicName !== 'string'
-      ) {
-        return null;
-      }
-
-      const queuePosition = typeof payload.queuePosition === 'number'
-        ? payload.queuePosition
-        : Number(payload.queuePosition ?? 0);
-
-      return {
-        appointmentId: payload.appointmentId,
-        clinicId: payload.clinicId,
-        clinicName: payload.clinicName,
-        queuePosition: Number.isFinite(queuePosition) ? queuePosition : 0,
-        status: (payload.status as AppointmentStatus) || AppointmentStatus.SCHEDULED,
-        appointmentDate: typeof payload.appointmentDate === 'string' ? payload.appointmentDate : null,
-        scheduledTime: typeof payload.scheduledTime === 'string' ? payload.scheduledTime : null,
-        predictedStartTime: typeof payload.predictedStartTime === 'string' ? payload.predictedStartTime : null,
-        predictedWaitTime: typeof payload.predictedWaitTime === 'number' ? payload.predictedWaitTime : null,
-        appointmentType: (payload.appointmentType as AppointmentType) || AppointmentType.CONSULTATION,
-        checkedInAt: typeof payload.checkedInAt === 'string' ? payload.checkedInAt : null,
-        updatedAt: typeof payload.updatedAt === 'string' ? payload.updatedAt : null,
-      };
-    } catch (error) {
-      if (error instanceof DatabaseError) throw error;
-      logger.error('Unexpected error fetching public queue status', error as Error, { tokenLength: token.length });
-      throw new DatabaseError('Unexpected error fetching public queue status', error as Error);
-    }
-  }
+  // getOrCreateQueueStatusToken + getPublicQueueStatus moved to @queuemed/core
+  // (SSOT). Web QueueService delegates to coreQueue; the public-status DTO
+  // mapping lives once in core's QueueRepository now (divergence removed).
 
   /**
    * Get booked slots for a clinic on a specific date
@@ -908,48 +835,9 @@ export class QueueRepository {
   /**
    * Creates a new queue entry using the canonical RPC workflow.
    */
-  async createQueueEntryViaRpc(dto: CreateQueueEntryDTO): Promise<QueueEntry> {
-    try {
-      logger.debug('Creating queue entry via RPC', { dto });
-
-      const appointmentTypeString = String(dto.appointmentType);
-
-      const { data, error } = await supabase.rpc('create_queue_entry', {
-        p_clinic_id: dto.clinicId,
-        p_staff_id: dto.staffId || null,
-        p_patient_id: dto.patientId,
-        p_appointment_type: appointmentTypeString,
-        p_is_walk_in: dto.isWalkIn || false,
-        p_start_time: dto.startTime || null,
-        p_end_time: dto.endTime || null,
-      });
-
-      if (error || !data) {
-        logger.error('Failed to create queue entry via RPC', error, { dto });
-        throw new DatabaseError('Failed to create queue entry via RPC', error);
-      }
-
-      // The RPC function returns a single JSON object representing the new appointment row.
-      // Persist queue metadata that is not part of the RPC contract via a follow-up update.
-      const createdEntry = this.mapToQueueEntry(data as unknown as RawAppointmentRow);
-
-      if (
-        dto.isGapFiller !== undefined ||
-        dto.promotedFromWaitlist !== undefined
-      ) {
-        return this.updateQueueEntry(createdEntry.id, {
-          isGapFiller: dto.isGapFiller,
-          promotedFromWaitlist: dto.promotedFromWaitlist,
-        });
-      }
-
-      return createdEntry;
-    } catch (error) {
-      if (error instanceof DatabaseError) throw error;
-      logger.error('Unexpected error creating queue entry via RPC', error as Error, { dto });
-      throw new DatabaseError('Unexpected error creating queue entry via RPC', error as Error);
-    }
-  }
+  // createQueueEntryViaRpc moved to @queuemed/core (SSOT). Web QueueService
+  // .createAppointment delegates to coreQueue.createAppointment, which owns the
+  // create_queue_entry RPC + post-create metadata. (divergence removed)
 
 
 
@@ -1273,38 +1161,6 @@ export class QueueRepository {
       if (error instanceof DatabaseError) throw error;
       logger.error('Unexpected error checking in patient', error as Error, { appointmentId });
       throw new DatabaseError('Unexpected error checking in patient', error as Error);
-    }
-  }
-
-  /**
-   * Get next available queue position
-   */
-  async getNextQueuePosition(clinicId: string, targetDate: Date): Promise<number> {
-    try {
-      // Create a timezone-aware start and end of the target day
-      const startOfDay = new Date(targetDate);
-      startOfDay.setHours(0, 0, 0, 0);
-
-      const { data, error } = await supabase
-        .from('appointments')
-        .select('queue_position')
-        .eq('clinic_id', clinicId)
-        .eq('appointment_date', startOfDay.toISOString().split('T')[0])
-        .order('queue_position', { ascending: false })
-        .limit(1)
-        .single();
-
-      if (error && error.code !== 'PGRST116') { // PGRST116 = no rows found
-        throw new DatabaseError('Failed to get next queue position', error);
-      }
-
-      return data?.queue_position ? data.queue_position + 1 : 1;
-    } catch (error) {
-      if (error instanceof DatabaseError) {
-        throw error;
-      }
-      logger.error('Error getting next queue position', error as Error, { clinicId, targetDate });
-      throw new DatabaseError('Error getting next queue position', error as Error);
     }
   }
 

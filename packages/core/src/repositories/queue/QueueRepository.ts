@@ -18,11 +18,74 @@ import {
   type AbsentPatient,
   type QueueBreakState,
   type UpdateAppointmentPaymentDTO,
+  type PublicQueueStatus,
+  type CreateQueueEntryDTO,
 } from '../../types.js';
 import { NotFoundError, ValidationError, DatabaseError } from '../../errors.js';
 
 type AppointmentUpdate = Database['public']['Tables']['appointments']['Update'];
 type AbsentPatientRow = Database['public']['Tables']['absent_patients']['Row'];
+
+// ---- Daily-schedule RPC payload shapes ----
+// The get_daily_schedule_for_* RPCs return a JSON object { queue_mode, schedule }
+// whose rows are richer than a plain appointments select (they carry joined
+// patient/clinic/resource info). These local types mirror that payload so the
+// mapper stays typed without leaking RPC-shape details onto the public model.
+type RpcPatientProfile = {
+  id: string;
+  user_id?: string | null;
+  display_name?: string | null;
+};
+
+type RpcScheduleRow = {
+  id: string;
+  clinic_id: string;
+  patient_id?: string | null;
+  staff_id?: string | null;
+  scheduled_time?: string | null;
+  time_slot?: string | null;
+  appointment_date?: string | null;
+  queue_position?: number | null;
+  status?: AppointmentStatus | null;
+  appointment_type?: string | null;
+  is_present?: boolean | null;
+  marked_absent_at?: string | null;
+  returned_at?: string | null;
+  checked_in_at?: string | null;
+  actual_end_time?: string | null;
+  estimated_duration?: number | null;
+  predicted_wait_time?: number | null;
+  prediction_confidence?: number | null;
+  predicted_start_time?: string | null;
+  last_prediction_update?: string | null;
+  created_at: string;
+  updated_at: string;
+  original_queue_position?: number | null;
+  skip_count?: number | null;
+  skip_reason?: string | null;
+  override_by?: string | null;
+  is_walk_in?: boolean | null;
+  patient?: RpcPatientProfile | null;
+  priority_score?: number | null;
+  is_gap_filler?: boolean | null;
+  promoted_from_waitlist?: boolean | null;
+  queue_status_token?: string | null;
+  late_arrival_converted?: boolean | null;
+  original_slot_time?: string | null;
+  reason_for_visit?: string | null;
+  billing_amount?: number | null;
+  currency?: string | null;
+  payment_status?: PaymentStatus | null;
+  paid_at?: string | null;
+  payment_method?: string | null;
+  resource_id?: string | null;
+  resource?: { id: string; name: string; resource_type: string } | null;
+};
+
+type RpcScheduleResponse = {
+  queue_mode?: QueueMode;
+  schedule?: RpcScheduleRow[] | null;
+};
 
 export class QueueRepository extends BaseRepository implements IQueueRepository {
   constructor(client: SupabaseClient<Database>, logger: ILogger) {
@@ -182,6 +245,270 @@ export class QueueRepository extends BaseRepository implements IQueueRepository 
       .map((apt) => ({ id: apt.id as string, scheduledTime: apt.scheduled_time as string }));
   }
 
+  /** Generate (or fetch) the public queue-status share token for an appointment. */
+  async getOrCreateQueueStatusToken(appointmentId: string): Promise<string> {
+    const { data, error } = await this.client.rpc('generate_queue_status_token', {
+      p_appointment_id: appointmentId,
+    });
+
+    if (error || !data) {
+      this.logError('Failed to generate queue status token',
+        error ? new Error(error.message) : undefined, { appointmentId });
+      throw new DatabaseError('Failed to generate queue status token',
+        error ? new Error(error.message) : undefined);
+    }
+
+    if (typeof data !== 'string' || data.trim().length === 0) {
+      throw new DatabaseError('Invalid queue status token payload returned by RPC');
+    }
+
+    return data;
+  }
+
+  /** Resolve a public, PHI-free queue status by share token (null if invalid). */
+  async getPublicQueueStatus(token: string): Promise<PublicQueueStatus | null> {
+    const { data, error } = await this.client.rpc('get_public_queue_status', {
+      p_queue_status_token: token,
+    });
+
+    if (error) {
+      this.logError('Failed to fetch public queue status', new Error(error.message), { tokenLength: token.length });
+      throw new DatabaseError('Failed to fetch public queue status', new Error(error.message));
+    }
+
+    if (!data || typeof data !== 'object' || Array.isArray(data)) {
+      return null;
+    }
+
+    const payload = data as Record<string, unknown>;
+
+    if (
+      typeof payload.appointmentId !== 'string' ||
+      typeof payload.clinicId !== 'string' ||
+      typeof payload.clinicName !== 'string'
+    ) {
+      return null;
+    }
+
+    const queuePosition = typeof payload.queuePosition === 'number'
+      ? payload.queuePosition
+      : Number(payload.queuePosition ?? 0);
+
+    return {
+      appointmentId: payload.appointmentId,
+      clinicId: payload.clinicId,
+      clinicName: payload.clinicName,
+      queuePosition: Number.isFinite(queuePosition) ? queuePosition : 0,
+      status: (payload.status as AppointmentStatus) || AppointmentStatus.SCHEDULED,
+      appointmentDate: typeof payload.appointmentDate === 'string' ? payload.appointmentDate : null,
+      scheduledTime: typeof payload.scheduledTime === 'string' ? payload.scheduledTime : null,
+      predictedStartTime: typeof payload.predictedStartTime === 'string' ? payload.predictedStartTime : null,
+      predictedWaitTime: typeof payload.predictedWaitTime === 'number' ? payload.predictedWaitTime : null,
+      appointmentType: (payload.appointmentType as AppointmentType) || AppointmentType.CONSULTATION,
+      checkedInAt: typeof payload.checkedInAt === 'string' ? payload.checkedInAt : null,
+      updatedAt: typeof payload.updatedAt === 'string' ? payload.updatedAt : null,
+    };
+  }
+
+  /**
+   * Fetch the daily schedule for a staff/clinic with queue-mode metadata.
+   *
+   * Scope-aware: clinic-wide scope is attempted first; provider roles blocked
+   * by RLS (Postgres code 42501) on the clinic-wide RPC fall back to their own
+   * provider scope so the dashboard/queue still works. Explicit allowedStaffIds
+   * use the multi-doctor RPC directly. Authorization is enforced server-side by
+   * the RPCs — substituting an unscoped read would change those semantics.
+   */
+  async getDailySchedule(
+    staffId: string | undefined,
+    targetDate: string,
+    useClinicWide: boolean = true,
+    allowedStaffIds?: string[],
+    clinicId?: string
+  ): Promise<{ queue_mode: QueueMode; schedule: QueueEntry[] }> {
+    try {
+      const normalizedAllowedStaffIds = Array.from(
+        new Set((allowedStaffIds || []).filter((id): id is string => typeof id === 'string' && id.length > 0))
+      );
+
+      if (useClinicWide) {
+        // ======= CLINIC-WIDE MODE =======
+        let resolvedClinicId = clinicId;
+
+        if (!resolvedClinicId && staffId) {
+          const { data: staffRecord, error: staffError } = await this.client
+            .from('clinic_staff')
+            .select('clinic_id')
+            .eq('id', staffId)
+            .single();
+
+          if (staffError || !staffRecord?.clinic_id) {
+            this.logError('Failed to resolve clinic from staff record',
+              staffError ? new Error(staffError.message) : undefined, { staffId });
+            throw new DatabaseError(
+              `Staff with ID ${staffId} not found or has no associated clinic`,
+              staffError ? new Error(staffError.message) : undefined
+            );
+          }
+
+          resolvedClinicId = staffRecord.clinic_id;
+        }
+
+        if (!resolvedClinicId) {
+          throw new DatabaseError('Clinic-wide schedule requires clinicId or staffId context');
+        }
+
+        let data: unknown;
+        let error: { code?: string; message?: string } | null;
+
+        if (normalizedAllowedStaffIds.length > 0) {
+          // Explicit staff IDs provided → use the multi-doctor RPC directly.
+          const result = await this.client.rpc('get_daily_schedule_for_doctors', {
+            p_clinic_id: resolvedClinicId,
+            p_target_date: targetDate,
+            p_staff_ids: normalizedAllowedStaffIds,
+          });
+          data = result.data;
+          error = result.error;
+        } else {
+          // No staff filter → try clinic-wide scope first. Provider roles are
+          // blocked by the backend with code 42501 on the clinic-wide RPC; fall
+          // back to their own provider scope so the queue page still works.
+          const first = await this.client.rpc('get_daily_schedule_for_clinic', {
+            p_clinic_id: resolvedClinicId,
+            p_target_date: targetDate,
+          });
+
+          if (first.error && first.error.code === '42501' && staffId) {
+            this.logger.warn('Clinic-wide scope denied for user; falling back to provider scope', {
+              staffId,
+              clinicId: resolvedClinicId,
+              targetDate,
+              originalError: first.error,
+            });
+
+            const fallback = await this.client.rpc('get_daily_schedule_for_doctors', {
+              p_clinic_id: resolvedClinicId,
+              p_target_date: targetDate,
+              p_staff_ids: [staffId],
+            });
+            data = fallback.data;
+            error = fallback.error;
+          } else {
+            data = first.data;
+            error = first.error;
+          }
+        }
+
+        if (error) {
+          const cause = new Error(error.message ?? String(error));
+          this.logError('Failed to fetch clinic-wide schedule via RPC', cause, {
+            staffId,
+            targetDate,
+            clinicId: resolvedClinicId,
+            allowedStaffCount: normalizedAllowedStaffIds.length,
+          });
+          throw new DatabaseError('Failed to fetch schedule', cause);
+        }
+
+        return this.mapScheduleResponse(data);
+      } else {
+        // ======= STAFF-SPECIFIC MODE =======
+        if (!staffId) {
+          throw new DatabaseError('Staff-specific schedule requires staffId context');
+        }
+
+        const { data, error } = await this.client.rpc('get_daily_schedule_for_staff', {
+          p_staff_id: staffId,
+          p_target_date: targetDate,
+        });
+
+        if (error) {
+          this.logError('Failed to fetch staff schedule via RPC', new Error(error.message), { staffId, targetDate });
+          throw new DatabaseError('Failed to fetch schedule', new Error(error.message));
+        }
+
+        return this.mapScheduleResponse(data);
+      }
+    } catch (error) {
+      if (error instanceof DatabaseError) throw error;
+      this.logError('Unexpected error fetching daily schedule', error as Error, { staffId, targetDate });
+      throw new DatabaseError('Unexpected error fetching daily schedule', error as Error);
+    }
+  }
+
+  private mapScheduleResponse(data: unknown): { queue_mode: QueueMode; schedule: QueueEntry[] } {
+    if (!data || typeof data !== 'object' || Array.isArray(data)) {
+      throw new DatabaseError('Invalid schedule RPC payload: expected object with queue_mode and schedule');
+    }
+
+    const response = data as RpcScheduleResponse;
+    const mode = response.queue_mode;
+    if (mode !== QueueMode.SLOTTED && mode !== QueueMode.FLUID && mode !== QueueMode.HYBRID) {
+      throw new DatabaseError(`Invalid queue_mode in schedule RPC payload: ${String(mode)}`);
+    }
+
+    const rows = Array.isArray(response.schedule) ? response.schedule : [];
+    return { queue_mode: mode, schedule: rows.map((row) => this.mapRpcRowToQueueEntry(row)) };
+  }
+
+  private mapRpcRowToQueueEntry(data: RpcScheduleRow): QueueEntry {
+    const resolvedScheduledTime = data.scheduled_time || data.time_slot || undefined;
+    const resolvedAppointmentDate = data.appointment_date
+      ? new Date(`${data.appointment_date}T00:00:00`)
+      : new Date();
+
+    return {
+      id: data.id,
+      clinicId: data.clinic_id,
+      patientId: data.patient_id || '',
+      staffId: data.staff_id ?? undefined,
+      appointmentDate: resolvedAppointmentDate,
+      scheduledTime: resolvedScheduledTime,
+      queuePosition: data.queue_position ?? 0,
+      status: (data.status as AppointmentStatus) || AppointmentStatus.SCHEDULED,
+      appointmentType: (data.appointment_type as AppointmentType) || AppointmentType.CONSULTATION,
+      isPresent: data.is_present ?? true,
+      markedAbsentAt: data.marked_absent_at ? new Date(data.marked_absent_at) : undefined,
+      returnedAt: data.returned_at ? new Date(data.returned_at) : undefined,
+      checkedInAt: data.checked_in_at ? new Date(data.checked_in_at) : undefined,
+      actualEndTime: data.actual_end_time ? new Date(data.actual_end_time) : undefined,
+      billingAmount: typeof data.billing_amount === 'number' ? data.billing_amount : undefined,
+      currency: data.currency ?? undefined,
+      paymentStatus: (data.payment_status as PaymentStatus) ?? undefined,
+      paidAt: data.paid_at ? new Date(data.paid_at) : undefined,
+      paymentMethod: data.payment_method ?? undefined,
+      estimatedDurationMinutes: data.estimated_duration ?? undefined,
+      estimatedWaitTime: typeof data.predicted_wait_time === 'number' ? data.predicted_wait_time : undefined,
+      predictionConfidence: data.prediction_confidence ?? undefined,
+      predictedStartTime: data.predicted_start_time ? new Date(data.predicted_start_time) : undefined,
+      etaUpdatedAt: data.last_prediction_update ? new Date(data.last_prediction_update) : undefined,
+      createdAt: new Date(data.created_at),
+      updatedAt: new Date(data.updated_at),
+      isWalkIn: data.is_walk_in || false,
+      patient: data.patient ? { id: data.patient.id, fullName: data.patient.display_name ?? '' } : undefined,
+      // `clinic` relation intentionally omitted: no queue consumer reads it off a
+      // schedule entry, and core's `Clinic` requires fields the RPC row lacks.
+      // Mirrors the existing select-based mapToQueueEntry (also clinic-less).
+      resourceId: data.resource_id ?? undefined,
+      resource: data.resource ? {
+        id: data.resource.id,
+        name: data.resource.name,
+        resourceType: data.resource.resource_type,
+      } : undefined,
+      originalQueuePosition: data.original_queue_position ?? undefined,
+      skipCount: data.skip_count || 0,
+      skipReason: data.skip_reason as SkipReason | undefined,
+      overrideBy: data.override_by ?? undefined,
+      priorityScore: data.priority_score ?? 100,
+      isGapFiller: data.is_gap_filler || false,
+      promotedFromWaitlist: data.promoted_from_waitlist || false,
+      queueStatusToken: data.queue_status_token || undefined,
+      lateArrivalConverted: data.late_arrival_converted || false,
+      originalSlotTime: data.original_slot_time ? new Date(data.original_slot_time) : undefined,
+    };
+  }
+
   /**
    * Get a specific queue entry by appointment ID
    */
@@ -289,6 +616,125 @@ export class QueueRepository extends BaseRepository implements IQueueRepository 
   }
 
   /**
+   * Create a new appointment/queue entry via the create_queue_entry RPC, then
+   * persist queue metadata (isGapFiller/promotedFromWaitlist) that is outside
+   * the RPC contract via a follow-up update.
+   */
+  async createQueueEntryViaRpc(dto: CreateQueueEntryDTO): Promise<QueueEntry> {
+    const { data, error } = await this.client.rpc('create_queue_entry', {
+      p_clinic_id: dto.clinicId,
+      p_staff_id: dto.staffId || undefined,
+      p_patient_id: dto.patientId,
+      p_appointment_type: String(dto.appointmentType),
+      p_is_walk_in: dto.isWalkIn || false,
+      p_start_time: dto.startTime || undefined,
+      p_end_time: dto.endTime || undefined,
+    });
+
+    if (error || !data) {
+      this.logError('Failed to create queue entry via RPC',
+        error ? new Error(error.message) : undefined, { clinicId: dto.clinicId, patientId: dto.patientId });
+      throw new DatabaseError('Failed to create queue entry via RPC',
+        error ? new Error(error.message) : undefined);
+    }
+
+    const createdEntry = this.mapRpcRowToQueueEntry(data as unknown as RpcScheduleRow);
+
+    if (dto.isGapFiller !== undefined || dto.promotedFromWaitlist !== undefined) {
+      return this.updateQueueEntry(createdEntry.id, {
+        isGapFiller: dto.isGapFiller,
+        promotedFromWaitlist: dto.promotedFromWaitlist,
+      });
+    }
+
+    return createdEntry;
+  }
+
+  /**
+   * Atomically call a present, waiting patient. Returns `null` when the row's
+   * state changed concurrently (no longer callable / not present) so the service
+   * can re-read and surface a precise conflict instead of a generic failure.
+   */
+  async callPatientIfPresent(
+    appointmentId: string,
+    checkedInAt: string,
+    performedBy?: string
+  ): Promise<QueueEntry | null> {
+    if (performedBy) {
+      const { data, error } = await this.client.rpc('assign_resource_and_call_patient', {
+        p_appointment_id: appointmentId,
+        p_resource_id: undefined,
+        p_performed_by: performedBy,
+      });
+
+      if (error) {
+        const message = error.message || '';
+        const isConcurrentStateChange =
+          message.includes('Only scheduled or waiting appointments can be called') ||
+          message.includes('Patient is not marked present');
+
+        if (isConcurrentStateChange) {
+          return null;
+        }
+
+        this.logError('Failed to atomically call patient via RPC', new Error(message), { appointmentId, performedBy });
+        throw new DatabaseError('Failed to atomically call patient', new Error(message));
+      }
+
+      if (!data) return null;
+      return this.mapRpcRowToQueueEntry(data as unknown as RpcScheduleRow);
+    }
+
+    const { data, error } = await this.client
+      .from('appointments')
+      .update({
+        status: AppointmentStatus.IN_PROGRESS,
+        checked_in_at: checkedInAt,
+        updated_at: new Date().toISOString(),
+      })
+      .eq('id', appointmentId)
+      .eq('status', AppointmentStatus.WAITING)
+      .eq('is_present', true)
+      .select(`
+        *,
+        patient:patients!appointments_patient_id_fkey(id, display_name),
+        clinic:clinics(id, name),
+        resource:clinic_resources(id, name, resource_type)
+      `)
+      .maybeSingle();
+
+    if (error) {
+      this.logError('Failed to atomically call patient', new Error(error.message), { appointmentId });
+      throw new DatabaseError('Failed to atomically call patient', new Error(error.message));
+    }
+
+    if (!data) return null;
+    return this.mapRpcRowToQueueEntry(data as unknown as RpcScheduleRow);
+  }
+
+  /** Assign a resource and call the patient in one RPC (resource-mode call). */
+  async assignResourceAndCallPatient(
+    appointmentId: string,
+    resourceId: string | null | undefined,
+    performedBy: string
+  ): Promise<QueueEntry> {
+    const { data, error } = await this.client.rpc('assign_resource_and_call_patient', {
+      p_appointment_id: appointmentId,
+      p_resource_id: resourceId ?? undefined,
+      p_performed_by: performedBy,
+    });
+
+    if (error || !data) {
+      this.logError('Failed to assign resource and call patient',
+        error ? new Error(error.message) : undefined, { appointmentId, resourceId });
+      throw new DatabaseError('Failed to assign resource and call patient',
+        error ? new Error(error.message) : undefined);
+    }
+
+    return this.mapRpcRowToQueueEntry(data as unknown as RpcScheduleRow);
+  }
+
+  /**
    * Update appointment status
    */
   async updateAppointmentStatus(
@@ -348,6 +794,10 @@ export class QueueRepository extends BaseRepository implements IQueueRepository 
     if (dto.returnedAt !== undefined) updateObj.returned_at = dto.returnedAt;
     if (dto.actualEndTime !== undefined) updateObj.actual_end_time = dto.actualEndTime;
     if (dto.actualDuration !== undefined) updateObj.actual_duration = dto.actualDuration;
+    if (dto.priorityScore !== undefined) updateObj.priority_score = dto.priorityScore;
+    if (dto.scheduledTime !== undefined) updateObj.scheduled_time = dto.scheduledTime;
+    if (dto.isGapFiller !== undefined) updateObj.is_gap_filler = dto.isGapFiller;
+    if (dto.promotedFromWaitlist !== undefined) updateObj.promoted_from_waitlist = dto.promotedFromWaitlist;
 
     const { error } = await this.client
       .from('appointments')

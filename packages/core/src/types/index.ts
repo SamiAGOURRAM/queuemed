@@ -191,6 +191,38 @@ export interface CallNextPatientDTO {
   appointmentDate: string;
 }
 
+/**
+ * Public, PHI-free queue status for a tokenized share link. A flat read DTO
+ * (clinicName is denormalized, not the Clinic relation) — link/date formatting
+ * stays in the web presentation layer.
+ */
+export interface PublicQueueStatus {
+  appointmentId: string;
+  clinicId: string;
+  clinicName: string;
+  queuePosition: number;
+  status: AppointmentStatus;
+  appointmentDate: string | null;
+  scheduledTime: string | null;
+  predictedStartTime: string | null;
+  predictedWaitTime: number | null;
+  appointmentType: AppointmentType;
+  checkedInAt: string | null;
+  updatedAt: string | null;
+}
+
+/** DTO for calling a specific patient out of order (staff manual call). */
+export interface CallSpecificPatientDTO {
+  appointmentId: string;
+  clinicId: string;
+  staffId?: string;
+  performedBy: string;
+  reason?: string;
+  resourceId?: string;
+  useClinicWide?: boolean;
+  allowedStaffIds?: string[];
+}
+
 /** DTO for marking a patient absent (staff action). */
 export interface MarkAbsentDTO {
   appointmentId: string;
@@ -223,6 +255,31 @@ export interface UpdateQueueEntryDTO {
   returnedAt?: string | null;
   actualEndTime?: string | null;
   actualDuration?: number | null;
+  /** Manual-override columns (swap/boost/move): priority + scheduled-time interpolation. */
+  priorityScore?: number;
+  scheduledTime?: string;
+  /** Gap-fill / waitlist-promotion metadata (set post-create, outside the RPC contract). */
+  isGapFiller?: boolean;
+  promotedFromWaitlist?: boolean;
+}
+
+/** Input to create a new appointment/queue entry (RPC-backed). */
+export interface CreateQueueEntryDTO {
+  clinicId: string;
+  patientId: string;
+  staffId?: string;
+  appointmentDate?: Date;
+  scheduledTime?: string;
+  appointmentType: AppointmentType;
+  autoAssignPosition?: boolean;
+  startTime?: string; // ISO string timestamp - used by createQueueEntryViaRpc
+  endTime?: string; // ISO string timestamp - used by createQueueEntryViaRpc
+  isWalkIn?: boolean;
+  reasonForVisit?: string;
+  isGapFiller?: boolean;
+  promotedFromWaitlist?: boolean;
+  billingAmount?: number;
+  currency?: string;
 }
 
 /** Input for updating an appointment's payment status (RPC-backed). */

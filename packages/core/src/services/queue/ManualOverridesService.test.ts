@@ -1,13 +1,19 @@
+/**
+ * ManualOverridesService.manualMove — unit tests (ported from web).
+ * Validates direct-position move + mode-aware fallback rebalancing against a
+ * fake IQueueRepository. createQueueOverride now uses the object form (the
+ * snapshot args the web positional form passed were never persisted).
+ */
 import { describe, expect, it, vi } from 'vitest';
-import { ManualOverridesService } from './ManualOverridesService';
+import { ManualOverridesService } from './ManualOverridesService.js';
 import {
   AppointmentStatus,
   AppointmentType,
   QueueActionType,
-  QueueEntry,
   QueueMode,
-} from './models/QueueModels';
-import { QueueRepository } from './repositories/QueueRepository';
+  type QueueEntry,
+} from '../../types.js';
+import type { IQueueRepository } from '../../ports/repositories/IQueueRepository.js';
 
 const createEntry = (overrides: Partial<QueueEntry> = {}): QueueEntry => ({
   id: 'appointment-1',
@@ -26,7 +32,7 @@ const createEntry = (overrides: Partial<QueueEntry> = {}): QueueEntry => ({
 });
 
 const createRepositoryMock = () => ({
-  getQueueEntryById: vi.fn(),
+  getQueueEntry: vi.fn(),
   updateQueueEntry: vi.fn(),
   createQueueOverride: vi.fn(),
   getDailySchedule: vi.fn(),
@@ -35,42 +41,40 @@ const createRepositoryMock = () => ({
 describe('ManualOverridesService.manualMove', () => {
   it('moves directly by queuePosition when direct update sticks', async () => {
     const repository = createRepositoryMock();
-    const service = new ManualOverridesService(repository as unknown as QueueRepository);
+    const service = new ManualOverridesService(repository as unknown as IQueueRepository);
 
     const original = createEntry({ queuePosition: 5 });
     const moved = createEntry({ queuePosition: 2, id: original.id });
 
-    repository.getQueueEntryById.mockResolvedValue(original);
+    repository.getQueueEntry.mockResolvedValue(original);
     repository.updateQueueEntry.mockResolvedValue(moved);
-    repository.createQueueOverride.mockResolvedValue({ id: 'override-1' });
+    repository.createQueueOverride.mockResolvedValue(undefined);
 
     await service.manualMove(original.id, 2, 'Manual reorder', 'staff-user-1');
 
     expect(repository.updateQueueEntry).toHaveBeenCalledWith(original.id, {
       queuePosition: 2,
     });
-    expect(repository.createQueueOverride).toHaveBeenCalledWith(
-      original.clinicId,
-      original.id,
-      QueueActionType.REORDER,
-      'staff-user-1',
-      'Manual reorder',
-      5,
-      2,
-      expect.objectContaining({ queuePosition: 5 }),
-      expect.objectContaining({ queuePosition: 2 })
-    );
+    expect(repository.createQueueOverride).toHaveBeenCalledWith({
+      clinicId: original.clinicId,
+      appointmentId: original.id,
+      action: QueueActionType.REORDER,
+      performedBy: 'staff-user-1',
+      reason: 'Manual reorder',
+      previousPosition: 5,
+      newPosition: 2,
+    });
   });
 
   it('falls back to fluid-mode priority balancing when direct move is overridden', async () => {
     const repository = createRepositoryMock();
-    const service = new ManualOverridesService(repository as unknown as QueueRepository);
+    const service = new ManualOverridesService(repository as unknown as IQueueRepository);
 
     const original = createEntry({ id: 'appointment-2', queuePosition: 5, priorityScore: 40 });
     const directUpdateIgnored = createEntry({ id: original.id, queuePosition: 5, priorityScore: 40 });
     const fallbackUpdated = createEntry({ id: original.id, queuePosition: 2, priorityScore: 95 });
 
-    repository.getQueueEntryById.mockResolvedValue(original);
+    repository.getQueueEntry.mockResolvedValue(original);
     repository.updateQueueEntry
       .mockResolvedValueOnce(directUpdateIgnored)
       .mockResolvedValueOnce(fallbackUpdated);
@@ -82,7 +86,7 @@ describe('ManualOverridesService.manualMove', () => {
         original,
       ],
     });
-    repository.createQueueOverride.mockResolvedValue({ id: 'override-2' });
+    repository.createQueueOverride.mockResolvedValue(undefined);
 
     await service.manualMove(original.id, 2, 'Fallback reorder', 'staff-user-2');
 
@@ -96,16 +100,14 @@ describe('ManualOverridesService.manualMove', () => {
       expect.objectContaining({ priorityScore: expect.any(Number) })
     );
     expect(repository.getDailySchedule).toHaveBeenCalledWith('staff-1', '2026-04-07');
-    expect(repository.createQueueOverride).toHaveBeenCalledWith(
-      original.clinicId,
-      original.id,
-      QueueActionType.REORDER,
-      'staff-user-2',
-      'Fallback reorder',
-      5,
-      2,
-      expect.any(Object),
-      expect.objectContaining({ queuePosition: 2 })
-    );
+    expect(repository.createQueueOverride).toHaveBeenCalledWith({
+      clinicId: original.clinicId,
+      appointmentId: original.id,
+      action: QueueActionType.REORDER,
+      performedBy: 'staff-user-2',
+      reason: 'Fallback reorder',
+      previousPosition: 5,
+      newPosition: 2,
+    });
   });
 });

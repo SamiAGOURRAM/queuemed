@@ -60,40 +60,16 @@ export class QueueService {
     allowedStaffIds?: string[],
     clinicId?: string
   ): Promise<{ queue_mode: QueueMode; schedule: QueueEntry[] }> {
-    // Reduced verbosity - only log in debug mode
-    logger.debug('Fetching daily schedule for staff', {
+    // Delegates to @queuemed/core (SSOT). The scope-aware RPCs + mapping live in
+    // core's QueueRepository so the UI and the AI agent run identical reads.
+    // Boundary cast: web/core QueueEntry/QueueMode unify in Phase 5 (kills this cast).
+    return (await coreQueue.getDailySchedule(
       staffId,
-      clinicId,
       targetDate,
       useClinicWide,
-      allowedStaffCount: this.normalizeAllowedStaffIds(allowedStaffIds).length,
-    });
-    try {
-      const scheduleData = await this.repository.getDailySchedule(
-        staffId,
-        targetDate,
-        useClinicWide,
-        allowedStaffIds,
-        clinicId
-      );
-      // DON'T apply wait time estimates during loading
-      // Estimates should ONLY be calculated when disruptions occur (via WaitTimeEstimationOrchestrator)
-      // The schedule already contains predicted_wait_time and predicted_start_time from the database
-      // which were calculated during disruption events
-      logger.debug('Retrieved daily schedule', {
-        staffId,
-        clinicId,
-        queueMode: scheduleData.queue_mode,
-        count: scheduleData.schedule.length,
-      });
-      return {
-        ...scheduleData,
-        schedule: scheduleData.schedule,
-      };
-    } catch (error) {
-      logger.error('Failed to fetch daily schedule', error as Error, { staffId, clinicId, targetDate, useClinicWide });
-      throw error;
-    }
+      allowedStaffIds,
+      clinicId
+    )) as unknown as { queue_mode: QueueMode; schedule: QueueEntry[] };
   }
   
   /**
@@ -122,34 +98,15 @@ export class QueueService {
     }
   }
 
+  // Public queue-status share: domain (token gen + status read) lives in core
+  // (SSOT); link/date formatting stays in the web presentation layer.
   async getQueueStatusToken(appointmentId: string): Promise<string> {
-    if (!appointmentId?.trim()) {
-      throw new ValidationError('Appointment ID is required to generate queue status token');
-    }
-
-    try {
-      logger.debug('Getting queue status token', { appointmentId });
-      return await this.repository.getOrCreateQueueStatusToken(appointmentId);
-    } catch (error) {
-      if (error instanceof DatabaseError) throw error;
-      logger.error('Unexpected error getting queue status token', error as Error, { appointmentId });
-      throw new DatabaseError('Unexpected error getting queue status token', error as Error);
-    }
+    return coreQueue.getQueueStatusToken(appointmentId);
   }
 
   async getPublicQueueStatus(token: string): Promise<PublicQueueStatus | null> {
-    if (!token?.trim()) {
-      throw new ValidationError('Queue status token is required');
-    }
-
-    try {
-      logger.debug('Fetching public queue status', { tokenLength: token.length });
-      return await this.repository.getPublicQueueStatus(token);
-    } catch (error) {
-      if (error instanceof DatabaseError) throw error;
-      logger.error('Unexpected error fetching public queue status', error as Error, { tokenLength: token.length });
-      throw new DatabaseError('Unexpected error fetching public queue status', error as Error);
-    }
+    // Boundary cast retired in Phase 5 when web/core enums unify.
+    return (await coreQueue.getPublicQueueStatus(token)) as unknown as PublicQueueStatus | null;
   }
 
   /**
@@ -168,29 +125,11 @@ export class QueueService {
    * Creates a new appointment using the robust, unified RPC-based workflow.
    */
   async createAppointment(dto: CreateQueueEntryDTO): Promise<QueueEntry> {
-    logger.info('Creating new appointment (v2 Unified)', { dto });
-
-    // 1. Basic validation
-    if (!dto.startTime || !dto.endTime) {
-      throw new ValidationError('Appointments must have a start and end time.');
-    }
-
-    // 2. RELAXED validation: Only check for "in the past" if it's NOT a walk-in.
-    // This fixes the "Cannot create an appointment in the past" error for walk-ins.
-    if (!dto.isWalkIn && (new Date(dto.startTime) < new Date())) {
-      throw new ValidationError('Cannot schedule a booked appointment in the past.');
-    }
-
-    // 3. THE CRITICAL CHANGE: We now call the new RPC method in the repository.
-    // This fixes the "null value in column appointment_date" error.
-    const entry = await this.repository.createQueueEntryViaRpc(dto);
-
-    // 4. Publish event and return (no changes here)
-    const event = QueueEventFactory.createPatientAddedEvent(entry);
-    await eventBus.publish(event);
-
-    logger.info('Appointment created successfully via RPC', { appointmentId: entry.id, position: entry.queuePosition });
-    return entry;
+    // Delegates to @queuemed/core (SSOT): validation, create_queue_entry RPC,
+    // post-create metadata flags, and the patient-added event all live in core
+    // (shared event bus) so the UI and the AI agent create appointments identically.
+    // Boundary cast retired in Phase 5 when web/core QueueEntry unify.
+    return (await coreQueue.createAppointment(dto)) as unknown as QueueEntry;
   }
   
   /**
@@ -317,109 +256,11 @@ export class QueueService {
   }
 
   async callSpecificPatient(dto: CallSpecificPatientDTO): Promise<QueueEntry> {
-    logger.info('Calling specific patient out of order', {
-      clinicId: dto.clinicId,
-      appointmentId: dto.appointmentId,
-      staffId: dto.staffId,
-    });
-
-    if (!dto.appointmentId?.trim()) {
-      throw new ValidationError('Appointment ID is required');
-    }
-
-    const entry = await this.getQueueEntry(dto.appointmentId);
-    this.assertEntryWithinStaffScope(entry, dto.allowedStaffIds);
-
-    if (entry.clinicId !== dto.clinicId) {
-      throw new BusinessRuleError('Appointment does not belong to the selected clinic queue.');
-    }
-
-    if (entry.status !== AppointmentStatus.WAITING && entry.status !== AppointmentStatus.SCHEDULED) {
-      throw new BusinessRuleError(
-        `Only waiting or scheduled appointments can be called. Current status: ${entry.status}`
-      );
-    }
-
-    if (!entry.isPresent) {
-      throw new BusinessRuleError(
-        `Patient "${entry.patient?.fullName || 'Unknown'}" is not physically present. Please mark them as present first.`
-      );
-    }
-
-    const targetDate = entry.appointmentDate.toISOString().split('T')[0];
-    const scheduleData = await this.getDailySchedule(
-      dto.staffId ?? entry.staffId,
-      targetDate,
-      dto.useClinicWide ?? true,
-      dto.allowedStaffIds,
-      dto.clinicId
-    );
-
-    const activeAppointment = scheduleData.schedule.find(
-      (appointment) => appointment.status === AppointmentStatus.IN_PROGRESS && appointment.id !== entry.id
-    );
-
-    if (activeAppointment) {
-      throw new ConflictError(
-        'Another patient is currently in progress. Complete the active consultation before calling a different patient.'
-      );
-    }
-
-    let callableEntry = entry;
-    if (callableEntry.status === AppointmentStatus.SCHEDULED) {
-      callableEntry = await this.repository.updateQueueEntry(callableEntry.id, {
-        status: AppointmentStatus.WAITING,
-      });
-    }
-
-    const now = new Date().toISOString();
-    const updatedEntry = dto.resourceId
-      ? await this.repository.assignResourceAndCallPatient(
-          callableEntry.id,
-          dto.resourceId,
-          dto.performedBy
-        )
-      : await this.repository.callPatientIfPresent(callableEntry.id, now, dto.performedBy);
-
-    if (!updatedEntry) {
-      const currentEntry = await this.getQueueEntry(callableEntry.id);
-
-      if (!currentEntry.isPresent) {
-        throw new BusinessRuleError(
-          `Patient "${currentEntry.patient?.fullName || 'Unknown'}" is not physically present. Please mark them as present first.`
-        );
-      }
-
-      throw new ConflictError(
-        `Failed to call patient - appointment status changed concurrently to "${currentEntry.status}". Please refresh and try again.`
-      );
-    }
-
-    if (updatedEntry.status !== AppointmentStatus.IN_PROGRESS) {
-      throw new ConflictError(
-        `Failed to call patient - appointment status changed concurrently to "${updatedEntry.status}". Please refresh and try again.`
-      );
-    }
-
-    await this.repository.createQueueOverride(
-      callableEntry.clinicId,
-      callableEntry.id,
-      QueueActionType.CALL_PRESENT,
-      dto.performedBy,
-      dto.reason || 'Manual out-of-order call',
-      callableEntry.queuePosition,
-      callableEntry.queuePosition
-    );
-
-    const event = QueueEventFactory.createPatientCalledEvent(updatedEntry, dto.performedBy);
-    await eventBus.publish(event);
-
-    logger.info('Specific patient called successfully', {
-      appointmentId: updatedEntry.id,
-      queuePosition: updatedEntry.queuePosition,
-    });
-
-    return updatedEntry;
+    // Delegates to @queuemed/core (SSOT). Validation, presence/scope guards, the
+    // in-progress block (via scope-aware schedule), atomic call, audit + event
+    // all live in core so the UI and the AI agent run identical rules.
+    // Boundary cast retired in Phase 5 when web/core QueueEntry unify.
+    return (await coreQueue.callSpecificPatient(dto)) as unknown as QueueEntry;
   }
 
   // Staff queue breaks: domain validation + RPC orchestration are owned by core

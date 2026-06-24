@@ -16,13 +16,11 @@ export function createMockQueueRepository(): Partial<QueueRepository> {
   return {
     getDailySchedule: vi.fn(),
     getQueueEntryById: vi.fn(),
-    createQueueEntryViaRpc: vi.fn(),
     updateQueueEntry: vi.fn(),
     checkInPatient: vi.fn(),
     createAbsentPatient: vi.fn(),
     markPatientReturned: vi.fn(),
     createQueueOverride: vi.fn(),
-    getNextQueuePosition: vi.fn(),
     getClinicEstimationConfigByStaffId: vi.fn(),
     recordActualWaitTime: vi.fn(),
     recordWaitTimePredictions: vi.fn(),

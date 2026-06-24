@@ -13,6 +13,8 @@ import {
   PaymentStatus,
   type QueueEntry,
   type CallNextPatientDTO,
+  type CallSpecificPatientDTO,
+  type CreateQueueEntryDTO,
   type ReorderQueueDTO,
   type MarkAbsentDTO,
   type ResolveAbsentDTO,
@@ -20,6 +22,7 @@ import {
   type StartQueueBreakDTO,
   type EndQueueBreakDTO,
   type UpdateAppointmentPaymentDTO,
+  type PublicQueueStatus,
 } from '../../types.js';
 import { NotFoundError, BusinessRuleError, ConflictError, ValidationError } from '../../errors.js';
 import { QueueStrategyFactory } from './strategies/QueueStrategy.js';
@@ -92,6 +95,102 @@ export class QueueService extends BaseService {
       date,
     }, async () => {
       return this.repository.getClinicBookedSlots(clinicId, date);
+    });
+  }
+
+  /**
+   * Scope-aware daily schedule with queue-mode metadata. The repository's RPCs
+   * enforce authorization (clinic-wide vs provider scope); this method is a thin
+   * domain entry point shared by the web UI and the AI agent.
+   */
+  async getDailySchedule(
+    staffId: string | undefined,
+    targetDate: string,
+    useClinicWide: boolean = true,
+    allowedStaffIds?: string[],
+    clinicId?: string,
+  ): Promise<{ queue_mode: QueueMode; schedule: QueueEntry[] }> {
+    return this.executeWithLogging('getDailySchedule', {
+      service: 'QueueService',
+      staffId,
+      clinicId,
+      targetDate,
+      useClinicWide,
+      allowedStaffCount: (allowedStaffIds ?? []).length,
+    }, async () => {
+      return this.repository.getDailySchedule(staffId, targetDate, useClinicWide, allowedStaffIds, clinicId);
+    });
+  }
+
+  /**
+   * Generate (or fetch) the public queue-status share token for an appointment.
+   * Domain part only — link formatting stays in the web presentation layer.
+   */
+  async getQueueStatusToken(appointmentId: string): Promise<string> {
+    if (!appointmentId?.trim()) {
+      throw new ValidationError('Appointment ID is required to generate queue status token');
+    }
+    return this.executeWithLogging('getQueueStatusToken', {
+      service: 'QueueService',
+      appointmentId,
+    }, async () => {
+      return this.repository.getOrCreateQueueStatusToken(appointmentId);
+    });
+  }
+
+  /**
+   * Resolve a public, PHI-free queue status by share token (null if invalid).
+   * Date/time formatting stays in the web presentation layer.
+   */
+  async getPublicQueueStatus(token: string): Promise<PublicQueueStatus | null> {
+    if (!token?.trim()) {
+      throw new ValidationError('Queue status token is required');
+    }
+    return this.executeWithLogging('getPublicQueueStatus', {
+      service: 'QueueService',
+      tokenLength: token.length,
+    }, async () => {
+      return this.repository.getPublicQueueStatus(token);
+    });
+  }
+
+  /**
+   * Create a new appointment (walk-in or booked). SSOT shared by the web UI and
+   * the AI agent: validates start/end + past-date (relaxed for walk-ins), creates
+   * via the create_queue_entry RPC, then publishes a patient-added event.
+   */
+  async createAppointment(dto: CreateQueueEntryDTO): Promise<QueueEntry> {
+    return this.executeWithLogging('createAppointment', {
+      service: 'QueueService',
+      useCase: 'queue::createAppointment',
+      clinicId: dto.clinicId,
+      patientId: dto.patientId,
+    }, async () => {
+      if (!dto.startTime || !dto.endTime) {
+        throw new ValidationError('Appointments must have a start and end time.');
+      }
+
+      // Relaxed: only reject past times for non-walk-ins (walk-ins are "now").
+      if (!dto.isWalkIn && (new Date(dto.startTime) < new Date())) {
+        throw new ValidationError('Cannot schedule a booked appointment in the past.');
+      }
+
+      const entry = await this.repository.createQueueEntryViaRpc(dto);
+
+      await this.eventBus.publish({
+        eventId: this.eventBus.generateEventId(),
+        eventType: 'queue.patient_added',
+        timestamp: new Date(),
+        clinicId: entry.clinicId,
+        payload: {
+          appointmentId: entry.id,
+          patientId: entry.patientId,
+          queuePosition: entry.queuePosition,
+        },
+      });
+
+      this.logger.info('Appointment created', { appointmentId: entry.id, position: entry.queuePosition });
+      return entry;
     });
   }
 
@@ -179,6 +278,133 @@ export class QueueService extends BaseService {
 
       this.logger.info('Next patient called', { appointmentId: updated.id, position: updated.queuePosition });
       return updated;
+    });
+  }
+
+  /**
+   * Call a specific patient out of order (staff manual call).
+   *
+   * SSOT shared by the web UI and the AI agent: validates the target, enforces
+   * staff scope + presence, blocks calling while another patient is IN_PROGRESS
+   * (via the scope-aware daily schedule), then transitions atomically and audits.
+   */
+  async callSpecificPatient(dto: CallSpecificPatientDTO): Promise<QueueEntry> {
+    return this.executeWithLogging('callSpecificPatient', {
+      service: 'QueueService',
+      useCase: 'queue::callSpecific',
+      clinicId: dto.clinicId,
+      appointmentId: dto.appointmentId,
+      staffId: dto.staffId,
+    }, async () => {
+      if (!dto.appointmentId?.trim()) {
+        throw new ValidationError('Appointment ID is required');
+      }
+
+      const entry = await this.repository.getQueueEntry(dto.appointmentId);
+      if (!entry) {
+        throw new NotFoundError('Appointment', dto.appointmentId);
+      }
+      this.assertEntryWithinStaffScope(entry, dto.allowedStaffIds);
+
+      if (entry.clinicId !== dto.clinicId) {
+        throw new BusinessRuleError('Appointment does not belong to the selected clinic queue.', 'wrong_clinic');
+      }
+
+      if (entry.status !== AppointmentStatus.WAITING && entry.status !== AppointmentStatus.SCHEDULED) {
+        throw new BusinessRuleError(
+          `Only waiting or scheduled appointments can be called. Current status: ${entry.status}`,
+          'invalid_status',
+        );
+      }
+
+      if (!entry.isPresent) {
+        throw new BusinessRuleError(
+          `Patient "${entry.patient?.fullName || 'Unknown'}" is not physically present. Please mark them as present first.`,
+          'patient_not_present',
+        );
+      }
+
+      const targetDate = entry.appointmentDate.toISOString().split('T')[0];
+      const scheduleData = await this.repository.getDailySchedule(
+        dto.staffId ?? entry.staffId,
+        targetDate,
+        dto.useClinicWide ?? true,
+        dto.allowedStaffIds,
+        dto.clinicId
+      );
+
+      const activeAppointment = scheduleData.schedule.find(
+        (appointment) => appointment.status === AppointmentStatus.IN_PROGRESS && appointment.id !== entry.id
+      );
+
+      if (activeAppointment) {
+        throw new ConflictError(
+          'Another patient is currently in progress. Complete the active consultation before calling a different patient.'
+        );
+      }
+
+      let callableEntry = entry;
+      if (callableEntry.status === AppointmentStatus.SCHEDULED) {
+        callableEntry = await this.repository.updateQueueEntry(callableEntry.id, {
+          status: AppointmentStatus.WAITING,
+        });
+      }
+
+      const now = new Date().toISOString();
+      const updatedEntry = dto.resourceId
+        ? await this.repository.assignResourceAndCallPatient(callableEntry.id, dto.resourceId, dto.performedBy)
+        : await this.repository.callPatientIfPresent(callableEntry.id, now, dto.performedBy);
+
+      if (!updatedEntry) {
+        const currentEntry = await this.repository.getQueueEntry(callableEntry.id);
+
+        if (currentEntry && !currentEntry.isPresent) {
+          throw new BusinessRuleError(
+            `Patient "${currentEntry.patient?.fullName || 'Unknown'}" is not physically present. Please mark them as present first.`,
+            'patient_not_present',
+          );
+        }
+
+        throw new ConflictError(
+          `Failed to call patient - appointment status changed concurrently to "${currentEntry?.status ?? 'unknown'}". Please refresh and try again.`
+        );
+      }
+
+      if (updatedEntry.status !== AppointmentStatus.IN_PROGRESS) {
+        throw new ConflictError(
+          `Failed to call patient - appointment status changed concurrently to "${updatedEntry.status}". Please refresh and try again.`
+        );
+      }
+
+      await this.repository.createQueueOverride({
+        clinicId: callableEntry.clinicId,
+        appointmentId: callableEntry.id,
+        action: QueueActionType.CALL_PRESENT,
+        performedBy: dto.performedBy,
+        reason: dto.reason || 'Manual out-of-order call',
+        previousPosition: callableEntry.queuePosition,
+        newPosition: callableEntry.queuePosition,
+      });
+
+      await this.eventBus.publish({
+        eventId: this.eventBus.generateEventId(),
+        eventType: 'queue.patient_called',
+        timestamp: new Date(),
+        clinicId: callableEntry.clinicId,
+        payload: {
+          appointmentId: updatedEntry.id,
+          patientId: updatedEntry.patientId,
+          staffId: dto.performedBy,
+          queuePosition: updatedEntry.queuePosition,
+        },
+      });
+
+      this.logger.info('Specific patient called', {
+        appointmentId: updatedEntry.id,
+        queuePosition: updatedEntry.queuePosition,
+      });
+
+      return updatedEntry;
     });
   }
 

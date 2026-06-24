@@ -1001,7 +1001,12 @@ export default function ClinicSettings() {
         clinic.id
       );
 
-      const preview = previewQueueModeTransition(scheduleData.schedule, previewTargetMode, now);
+      // Boundary cast: web/core QueueEntry unify in Phase 5 (kills this cast).
+      const preview = previewQueueModeTransition(
+        scheduleData.schedule as unknown as Parameters<typeof previewQueueModeTransition>[0],
+        previewTargetMode,
+        now,
+      );
       setQueueModePreview(preview);
 
       if (preview.projectedOrder.length === 0) {
