@@ -78,12 +78,12 @@ Phase-1 plan: `.claude/PRPs/plans/frontend-queue-decoupling-phase1.plan.md` (pre
 (Builds on Track 1: unified model + strategy + callNext + getQueueEntries already in core.)
 | # | Phase | Description | Status | Depends |
 |---|-------|-------------|--------|---------|
-| 0 | Baseline + model port | Capture web-direct parity fixtures for the queue scenarios; port remaining web-only model/DTO types into core (web re-exports) | pending | — |
-| 1 | Presence lifecycle | Port markPresent/NotPresent/Absent/Returned + resolveAbsent + autoMarkNoShow to core; web delegates | pending | 0 |
-| 2 | Staff ops | Port callSpecificPatient, completeAppointment, queue breaks (start/end/getActive), payment-status; web delegates | pending | 0 |
+| 0 | Baseline + model port | Capture web-direct parity fixtures for the queue scenarios; port remaining web-only model/DTO types into core (web re-exports) | in-progress (types ported per-group as needed: presence DTOs, QueueBreakState/break DTOs, UpdateAppointmentPaymentDTO; remaining: QueueOverride, QueueStats, PublicQueueStatus, etc.) | — |
+| 1 | Presence lifecycle | Port markPresent/NotPresent/Absent/Returned + resolveAbsent + autoMarkNoShow to core; web delegates | **complete** (commit 15927c0) | 0 |
+| 2 | Staff ops | Port callSpecificPatient, completeAppointment, queue breaks (start/end/getActive), payment-status; web delegates | in-progress (queue breaks → 95aea0c; payment-status → b364a0d done; **remaining: callSpecificPatient, completeAppointment** — both entangled with getDailySchedule + assignResource/callPatientIfPresent RPCs + ML recordActualWaitTime, port their deps together) | 0 |
 | 3 | Reads/tokens | getPatientAppointments, getClinicBookedSlots, status-token domain (formatting stays web), public-queue-status domain; web delegates | pending | 0 |
 | 4 | Satellite services | Move GapManager, NoShowDetector, Waitlist, ManualOverrides, QueueModePreview, QueueEventHandlers into core (or behind ports) | pending | 1,2 |
-| 5 | Thin-client cleanup | Reduce web `services/queue` to hooks + a delegating shim; delete dead web domain code + the web `QueueModels` copy (re-export core); add the no-supabase-import boundary check | pending | 1,2,3,4 |
+| 5 | Thin-client cleanup | Reduce web `services/queue` to hooks + a delegating shim; delete dead web domain code (incl. the now-orphaned web QueueRepository absent-write ops) + the web `QueueModels` copy (re-export core, kills the `as unknown as QueueEntry` casts by unifying QueueEntry/Patient/Clinic); add the no-supabase-import boundary check | pending | 1,2,3,4 |
 | 6 | Verify | Parity suite green; `tsc`+tests green core/web/mcp; 0 domain logic / 0 direct supabase in web queue; manual UI spot-check | pending | 5 |
 
 ## Roadmap (separate PRDs — NOT this build)
