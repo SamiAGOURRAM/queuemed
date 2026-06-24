@@ -66,6 +66,7 @@ type RpcScheduleRow = {
   override_by?: string | null;
   is_walk_in?: boolean | null;
   patient?: RpcPatientProfile | null;
+  clinic?: { id: string; name?: string | null; specialty?: string | null; city?: string | null } | null;
   priority_score?: number | null;
   is_gap_filler?: boolean | null;
   promoted_from_waitlist?: boolean | null;
@@ -243,6 +244,47 @@ export class QueueRepository extends BaseRepository implements IQueueRepository 
     return (data || [])
       .filter((apt) => apt.scheduled_time)
       .map((apt) => ({ id: apt.id as string, scheduledTime: apt.scheduled_time as string }));
+  }
+
+  /**
+   * All appointments for an authenticated patient (by auth user id). Resolves
+   * the patient record from user_id, then returns their appointments as
+   * QueueEntries (with patient/clinic/resource relations) ordered by date/time.
+   */
+  async getPatientAppointments(patientUserId: string): Promise<QueueEntry[]> {
+    const { data: patientRecord, error: patientError } = await this.client
+      .from('patients')
+      .select('id')
+      .eq('user_id', patientUserId)
+      .single();
+
+    if (patientError) {
+      this.logError('Failed to resolve patient record for user', new Error(patientError.message), { patientUserId });
+      throw new DatabaseError('Failed to resolve patient record for user', new Error(patientError.message));
+    }
+
+    if (!patientRecord?.id) {
+      return [];
+    }
+
+    const { data, error } = await this.client
+      .from('appointments')
+      .select(`
+        *,
+        patient:patients!appointments_patient_id_fkey(id, display_name),
+        clinic:clinics(id, name, specialty, city),
+        resource:clinic_resources(id, name, resource_type)
+      `)
+      .eq('patient_id', patientRecord.id)
+      .order('appointment_date', { ascending: true })
+      .order('scheduled_time', { ascending: true, nullsFirst: false });
+
+    if (error) {
+      this.logError('Failed to fetch patient appointments', new Error(error.message), { patientUserId });
+      throw new DatabaseError('Failed to fetch patient appointments', new Error(error.message));
+    }
+
+    return ((data as unknown as RpcScheduleRow[]) || []).map((row) => this.mapRpcRowToQueueEntry(row));
   }
 
   /** Generate (or fetch) the public queue-status share token for an appointment. */
@@ -487,9 +529,14 @@ export class QueueRepository extends BaseRepository implements IQueueRepository 
       updatedAt: new Date(data.updated_at),
       isWalkIn: data.is_walk_in || false,
       patient: data.patient ? { id: data.patient.id, fullName: data.patient.display_name ?? '' } : undefined,
-      // `clinic` relation intentionally omitted: no queue consumer reads it off a
-      // schedule entry, and core's `Clinic` requires fields the RPC row lacks.
-      // Mirrors the existing select-based mapToQueueEntry (also clinic-less).
+      // ClinicSummary (id + display fields) when the row carries the clinic join
+      // (e.g. patient-appointments read); schedule RPCs omit it harmlessly.
+      clinic: data.clinic ? {
+        id: data.clinic.id,
+        name: data.clinic.name ?? undefined,
+        specialty: data.clinic.specialty ?? undefined,
+        city: data.clinic.city ?? undefined,
+      } : undefined,
       resourceId: data.resource_id ?? undefined,
       resource: data.resource ? {
         id: data.resource.id,

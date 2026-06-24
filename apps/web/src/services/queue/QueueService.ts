@@ -81,14 +81,9 @@ export class QueueService {
    * Get all appointments for an authenticated patient user
    */
   async getPatientAppointments(patientUserId: string): Promise<QueueEntry[]> {
-    try {
-      logger.debug('Fetching patient appointments', { patientUserId });
-      return await this.repository.getPatientAppointments(patientUserId);
-    } catch (error) {
-      if (error instanceof DatabaseError) throw error;
-      logger.error('Unexpected error fetching patient appointments', error as Error, { patientUserId });
-      throw new DatabaseError('Unexpected error fetching patient appointments', error as Error);
-    }
+    // Delegates to @queuemed/core (SSOT): resolves the patient by auth user id and
+    // returns their appointments (with ClinicSummary relation) the patient dashboard reads.
+    return coreQueue.getPatientAppointments(patientUserId);
   }
 
   // Public queue-status share: domain (token gen + status read) lives in core

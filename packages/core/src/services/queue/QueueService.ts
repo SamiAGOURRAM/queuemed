@@ -99,6 +99,19 @@ export class QueueService extends BaseService {
   }
 
   /**
+   * All appointments for an authenticated patient (by auth user id). Read-through
+   * to the repository; shared by the patient dashboard and (future) the agent.
+   */
+  async getPatientAppointments(patientUserId: string): Promise<QueueEntry[]> {
+    return this.executeWithLogging('getPatientAppointments', {
+      service: 'QueueService',
+      patientUserId,
+    }, async () => {
+      return this.repository.getPatientAppointments(patientUserId);
+    });
+  }
+
+  /**
    * Scope-aware daily schedule with queue-mode metadata. The repository's RPCs
    * enforce authorization (clinic-wide vs provider scope); this method is a thin
    * domain entry point shared by the web UI and the AI agent.

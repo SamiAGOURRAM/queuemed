@@ -135,6 +135,9 @@ export interface IQueueRepository {
   /** Get all queue entries for a patient (by patients.uuid, not auth userId). */
   getQueueEntriesByPatient(patientId: string): Promise<QueueEntry[]>;
 
+  /** All appointments for an authenticated patient (by auth user id). */
+  getPatientAppointments(patientUserId: string): Promise<QueueEntry[]>;
+
   /** Active (scheduled/waiting/in-progress) booked slots for a clinic on a date. */
   getClinicBookedSlots(clinicId: string, date: string): Promise<Array<{ id: string; scheduledTime: string }>>;
 
