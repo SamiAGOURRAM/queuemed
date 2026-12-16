@@ -1,7 +1,7 @@
 # QueueMed
 
-> **AI-assisted healthcare queue-management & booking platform for clinics in Morocco.**
-> Multi-clinic, multi-role (patient / staff / clinic owner), trilingual (FR / AR / EN), with a built-in AI assistant that performs **real, permission-checked actions** — not just chat.
+> **An AI-native clinic platform: patients and staff do their tasks by asking in plain language.**
+> Booking, cancelling, queue position, wait-time estimates, doctor and clinic search: an LLM agent does them through MCP tools, with the same permissions as the person who asks.
 
 <p>
   <img alt="TypeScript" src="https://img.shields.io/badge/TypeScript-3178C6?logo=typescript&logoColor=white">
@@ -11,9 +11,16 @@
   <img alt="Monorepo" src="https://img.shields.io/badge/Turborepo-pnpm-EF4444">
 </p>
 
-QueueMed turns the everyday clinic problem — *long, opaque waiting lines* — into a real-time, bookable queue, and puts a natural-language assistant in front of it that can search doctors, check availability, book, and report queue position **on the patient's behalf, bounded by exactly what that patient is allowed to do.**
+QueueMed manages clinic queues and bookings for clinics in Morocco (patients, staff and clinic owners; French, Arabic and English). Its AI assistant is not a chat on top of the app: it is a second way to use it.
 
-> Built as a portfolio-grade systems project: a clean **hexagonal core**, an **AI agent with provable tool-parity to the UI**, and authorization enforced **in the data layer** (Postgres RLS), not by which tools the model can see. The architectural reasoning lives in [`STRATEGY.md`](./STRATEGY.md).
+**AI skills shown here**
+
+- **Agent with tool calling.** An LLM agent drives 12 MCP tools: doctor and clinic search, availability, booking and cancelling, queue position and schedule, patient appointments, and an ML wait-time estimate.
+- **Same actions as the UI.** The tools call the same domain services as the web app, so the agent cannot do anything the UI cannot.
+- **Safe by design.** Each tool runs with the signed-in user's own token, and Postgres row-level security decides what it may read or change, not the prompt. An agent cannot act beyond the user's permissions, even if the user tries to trick it with a prompt.
+- **Evaluated.** A deterministic eval checks every role against every tool. Irreversible actions ask the user to confirm first.
+
+The design reasoning is in [`STRATEGY.md`](./STRATEGY.md).
 
 ---
 
