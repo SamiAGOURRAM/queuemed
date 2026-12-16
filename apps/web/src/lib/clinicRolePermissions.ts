@@ -1,5 +1,11 @@
 export type BaseClinicRole = 'staff' | 'doctor';
 
+/**
+ * The role a clinic member falls back to when none is explicitly assigned.
+ * Single source of truth — never hardcode the literal `'staff'` at call sites.
+ */
+export const DEFAULT_CLINIC_ROLE: BaseClinicRole = 'staff';
+
 export type ClinicPermissionKey =
   | 'view_dashboard'
   | 'manage_dashboard'
@@ -71,6 +77,20 @@ export const CLINIC_PERMISSION_LABELS: Record<ClinicPermissionKey, string> = {
   view_billing: 'View billing and revenue data',
   manage_billing: 'Manage payment status and billing updates',
 };
+
+/**
+ * The deny-all permission set. Used as the fail-closed result when a role
+ * cannot be resolved — an unrecognized role must NEVER silently inherit a
+ * permission set (that would be a fail-open authorization bug). Callers should
+ * also surface the discrepancy (log) so the bad data is caught early.
+ */
+export const NO_PERMISSIONS: ClinicRolePermissions = (Object.keys(CLINIC_PERMISSION_LABELS) as ClinicPermissionKey[]).reduce(
+  (acc, key) => {
+    acc[key] = false;
+    return acc;
+  },
+  {} as ClinicRolePermissions,
+);
 
 const DEFAULT_STAFF_PERMISSIONS: ClinicRolePermissions = {
   view_dashboard: true,
@@ -207,7 +227,7 @@ export function parseClinicRoleDefinitions(settings: unknown): ClinicRoleDefinit
     const baseRole =
       roleObject.base_role === 'doctor' || roleObject.baseRole === 'doctor'
         ? 'doctor'
-        : existing?.baseRole || 'staff';
+        : existing?.baseRole || DEFAULT_CLINIC_ROLE;
 
     const fallback = existing?.permissions || (baseRole === 'doctor'
       ? DEFAULT_DOCTOR_PERMISSIONS
@@ -263,7 +283,10 @@ export function getRolePermissions(
     return { ...role.permissions };
   }
 
-  return { ...DEFAULT_STAFF_PERMISSIONS };
+  // Fail CLOSED: an unrecognized role (orphaned/missing — a data discrepancy,
+  // since the system staff/doctor roles are always present) gets NO permissions
+  // rather than silently inheriting staff access. The caller surfaces it.
+  return { ...NO_PERMISSIONS };
 }
 
 export function getRoleLabel(roleKey: string, roleDefinitions: ClinicRoleDefinition[]): string {
@@ -276,6 +299,30 @@ export function getRoleLabel(roleKey: string, roleDefinitions: ClinicRoleDefinit
     .split('_')
     .map((token) => token.charAt(0).toUpperCase() + token.slice(1))
     .join(' ');
+}
+
+/**
+ * Whether a role key resolves to a provider/doctor (owns the default-role
+ * fallback so callers pass the raw, possibly-empty role). Previously duplicated
+ * verbatim in ClinicSettings + TeamManagement — now SSOT here.
+ */
+export function isProviderRole(
+  roleKey: string | null | undefined,
+  roleDefinitions: ClinicRoleDefinition[],
+): boolean {
+  // No silent default: an absent role is not a provider (fail closed + honest).
+  // A genuinely missing role is a data discrepancy surfaced at the permission
+  // layer, not papered over here as "staff".
+  const trimmed = roleKey?.trim();
+  if (!trimmed) {
+    return false;
+  }
+  const normalizedRoleKey = normalizeRoleKey(trimmed);
+  if (normalizedRoleKey === 'doctor') {
+    return true;
+  }
+  const role = roleDefinitions.find((roleDefinition) => roleDefinition.key === normalizedRoleKey);
+  return role?.baseRole === 'doctor';
 }
 
 export function getPermissionEntries(permissions: ClinicRolePermissions): Array<{ key: ClinicPermissionKey; label: string; allowed: boolean }> {

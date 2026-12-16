@@ -3,13 +3,14 @@ import { supabase } from "@/integrations/supabase/client";
 import { User } from "@supabase/supabase-js";
 import { useToast } from "@/hooks/use-toast";
 import { logger } from "@/services/shared/logging/Logger";
+import { coreContainer } from "@/services/core/coreContainer";
+import type { UserRoleEntry } from "@queuemed/core";
 // 🟢 NEW: Import useNavigate to handle redirects from the hook
 import { useNavigate } from "react-router-dom";
 
-export interface UserRole {
-  role: 'super_admin' | 'clinic_owner' | 'staff' | 'patient';
-  clinic_id: string | null;
-}
+// Role-assignment shape now lives in @queuemed/core (SSOT, aliased to the
+// Postgres `app_role` enum). Re-exported here so existing importers keep working.
+export type UserRole = UserRoleEntry;
 
 // Module-level cache to prevent duplicate fetches across all hook instances
 const rolesCache = new Map<string, { roles: UserRole[]; timestamp: number }>();
@@ -122,56 +123,44 @@ export function useAuth() {
     
     const fetchPromise = (async () => {
       logger.debug("Fetching user roles", { userId });
-      
+
       try {
-        const { data, error } = await supabase
-          .from("user_roles")
-          .select("role, clinic_id")
-          .eq("user_id", userId);
+        // Domain read delegated to core (zero Supabase in the hook). The React
+        // caching/dedup/concurrency below is a delivery concern and stays here.
+        const rolesArray = await coreContainer.identity.getUserRoles(userId);
 
-        if (error) {
-          // Check if it's a 406 error (RLS blocking)
-          const is406Error = error.code === 'PGRST116' || 
-                            error.message?.includes('406') || 
-                            error.message?.includes('Not Acceptable');
-          
-          if (is406Error) {
-            logger.error("RLS policy blocking user_roles access", new Error(error.message), { userId, errorCode: error.code });
-          } else {
-            logger.error("Error fetching user roles", new Error(error.message), { userId, errorCode: error.code, fullError: error });
-          }
-          
-          // Cache empty result to prevent repeated failed fetches
-          const emptyRoles: UserRole[] = [];
-          rolesCache.set(userId, {
-            roles: emptyRoles,
-            timestamp: Date.now()
-          });
-          return emptyRoles;
-        }
-
-        // Log the actual data returned
-        const rolesArray = data || [];
-        logger.debug("Fetched user roles", { 
-          userId, 
+        logger.debug("Fetched user roles", {
+          userId,
           roleCount: rolesArray.length,
-          roles: rolesArray.map(r => ({ role: r.role, clinic_id: r.clinic_id })),
-          rawData: JSON.stringify(data)
+          roles: rolesArray.map(r => ({ role: r.role, clinic_id: r.clinicId })),
         });
-        
+
         if (rolesArray.length === 0) {
           logger.warn("No user roles found for user - this might indicate RLS blocking or missing data", { userId });
         }
-        
+
         // Update module-level cache
         rolesCache.set(userId, {
           roles: rolesArray,
           timestamp: Date.now()
         });
-        
+
         return rolesArray;
       } catch (error) {
-        logger.error("Unexpected error in fetchUserRoles", error instanceof Error ? error : new Error(String(error)), { userId });
+        // Fail closed: cache empty roles so a transient/RLS failure doesn't
+        // grant access, and surface loudly. Detect the RLS-blocking signature
+        // for a clearer log line.
+        const code = (error as { code?: string })?.code;
+        const message = error instanceof Error ? error.message : String(error);
+        const is406Error = code === 'PGRST116' ||
+                          message.includes('406') ||
+                          message.includes('Not Acceptable');
+        if (is406Error) {
+          logger.error("RLS policy blocking user_roles access", error instanceof Error ? error : new Error(message), { userId, errorCode: code });
+        } else {
+          logger.error("Error fetching user roles", error instanceof Error ? error : new Error(message), { userId, errorCode: code });
+        }
+
         const emptyRoles: UserRole[] = [];
         rolesCache.set(userId, {
           roles: emptyRoles,

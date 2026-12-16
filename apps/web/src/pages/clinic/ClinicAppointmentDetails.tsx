@@ -12,7 +12,8 @@ import { SharedRecordsPanel } from "@/components/clinic/SharedRecordsPanel";
 import { useMedicalRecordAccess } from "@/hooks/useMedicalRecordAccess";
 import { useToast } from "@/hooks/use-toast";
 import { queueService, AppointmentStatus, type QueueEntry } from "@/services/queue";
-import { supabase } from "@/integrations/supabase/client";
+import { coreContainer } from "@/services/core/coreContainer";
+import type { PatientContact } from "@queuemed/core";
 import { logger } from "@/services/shared/logging/Logger";
 
 type AppointmentMeta = {
@@ -20,10 +21,7 @@ type AppointmentMeta = {
   notes?: string;
 };
 
-type PatientContact = {
-  phoneNumber?: string;
-  email?: string;
-};
+// PatientContact / AppointmentMeta resolution is SSOT in @queuemed/core.
 
 function formatAppointmentType(type?: string): string {
   if (!type) return "Appointment";
@@ -84,88 +82,6 @@ function getStatusBadgeClass(status?: AppointmentStatus): string {
   }
 }
 
-async function fetchAppointmentMeta(appointmentId: string): Promise<AppointmentMeta> {
-  const { data, error } = await supabase
-    .from("appointments")
-    .select("reason_for_visit, notes")
-    .eq("id", appointmentId)
-    .maybeSingle();
-
-  if (error) {
-    throw error;
-  }
-
-  return {
-    reasonForVisit: data?.reason_for_visit ?? undefined,
-    notes: data?.notes ?? undefined,
-  };
-}
-
-async function fetchDoctorName(staffId?: string): Promise<string | undefined> {
-  if (!staffId) return undefined;
-
-  const { data: staffRow, error: staffError } = await supabase
-    .from("clinic_staff")
-    .select("user_id")
-    .eq("id", staffId)
-    .maybeSingle();
-
-  if (staffError || !staffRow?.user_id) {
-    return undefined;
-  }
-
-  const { data: profile, error: profileError } = await supabase
-    .from("profiles")
-    .select("full_name")
-    .eq("id", staffRow.user_id)
-    .maybeSingle();
-
-  if (profileError) {
-    return undefined;
-  }
-
-  return profile?.full_name ?? undefined;
-}
-
-async function fetchPatientContact(patientId?: string): Promise<PatientContact> {
-  if (!patientId) return {};
-
-  const { data: patientRecord, error: patientError } = await supabase
-    .from("patients")
-    .select("user_id")
-    .eq("id", patientId)
-    .maybeSingle();
-
-  if (!patientError && patientRecord?.user_id) {
-    const { data: profile, error: profileError } = await supabase
-      .from("profiles")
-      .select("phone_number, email")
-      .eq("id", patientRecord.user_id)
-      .maybeSingle();
-
-    if (!profileError && profile) {
-      return {
-        phoneNumber: profile.phone_number ?? undefined,
-        email: profile.email ?? undefined,
-      };
-    }
-  }
-
-  const { data: decrypted, error: decryptError } = await supabase.rpc("get_patient_decrypted", {
-    p_patient_id: patientId,
-  });
-
-  if (decryptError || !Array.isArray(decrypted) || decrypted.length === 0) {
-    return {};
-  }
-
-  const first = decrypted[0];
-  return {
-    phoneNumber: typeof first.phone_number === "string" ? first.phone_number : undefined,
-    email: typeof first.email === "string" ? first.email : undefined,
-  };
-}
-
 export default function ClinicAppointmentDetails() {
   const { appointmentId } = useParams<{ appointmentId: string }>();
   const navigate = useNavigate();
@@ -206,9 +122,11 @@ export default function ClinicAppointmentDetails() {
     try {
       const entry = await queueService.getQueueEntry(appointmentId);
       const [metaResult, doctorResult, contactResult] = await Promise.allSettled([
-        fetchAppointmentMeta(appointmentId),
-        fetchDoctorName(entry.staffId),
-        fetchPatientContact(entry.patientId),
+        coreContainer.queue.getAppointmentMeta(appointmentId),
+        entry.staffId
+          ? coreContainer.staff.getStaffDisplayName(entry.staffId)
+          : Promise.resolve(null),
+        coreContainer.patient.getPatientContact(entry.patientId),
       ]);
 
       setAppointment(entry);
@@ -220,7 +138,7 @@ export default function ClinicAppointmentDetails() {
       }
 
       if (doctorResult.status === "fulfilled") {
-        setDoctorName(doctorResult.value);
+        setDoctorName(doctorResult.value ?? undefined);
       } else {
         setDoctorName(undefined);
       }

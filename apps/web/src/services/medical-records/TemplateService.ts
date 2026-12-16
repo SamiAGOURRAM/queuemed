@@ -1,3 +1,20 @@
+/**
+ * Medical Template Service — thin web facade over @queuemed/core.
+ *
+ * Search/CRUD/validation/scope-normalization for templates live in
+ * `@queuemed/core` (`MedicalTemplateService` + `IMedicalTemplateRepository`),
+ * the SSOT. `content`'s precise rich-text shape (TipTap `JSONContent`) is a
+ * presentation-layer concern core deliberately keeps opaque (`unknown`), so
+ * this facade casts at the boundary; `applyTemplateContent` (TipTap variable
+ * substitution) stays web-only since core has no UI/editor dependency.
+ */
+import { coreContainer } from '../core/coreContainer';
+import type {
+  MedicalTemplate as CoreMedicalTemplate,
+  MedicalTemplateCreateInput as CoreMedicalTemplateCreateInput,
+  MedicalTemplateSearchInput as CoreMedicalTemplateSearchInput,
+  MedicalTemplateUpdateInput as CoreMedicalTemplateUpdateInput,
+} from '@queuemed/core';
 import type {
   ConsultationPrescriptionInput,
   MedicalTemplate,
@@ -5,82 +22,34 @@ import type {
   MedicalTemplateSearchInput,
   TemplateVariableContext,
 } from './models/MedicalRecordModels';
-import { ValidationError } from '@/services/shared/errors';
 import { resolveTemplateVariables } from '@/lib/editor/variable-node';
-import { TemplateRepository } from './repositories/TemplateRepository';
 
 type TemplateUpdateInput = Partial<Omit<MedicalTemplateCreateInput, 'createdBy'>> & {
   isActive?: boolean;
 };
 
-function normalizeScope(scope: MedicalTemplateCreateInput['scope'], clinicId?: string): MedicalTemplateCreateInput['scope'] {
-  if (scope === 'clinic' && !clinicId) {
-    return 'personal';
-  }
-  return scope;
-}
-
-function asString(value: unknown): string | undefined {
-  if (typeof value !== 'string') return undefined;
-  const trimmed = value.trim();
-  return trimmed ? trimmed : undefined;
-}
-
-function asBoolean(value: unknown, fallback: boolean): boolean {
-  return typeof value === 'boolean' ? value : fallback;
-}
-
 export class TemplateService {
-  private repository: TemplateRepository;
-
-  constructor(repository?: TemplateRepository) {
-    this.repository = repository ?? new TemplateRepository();
-  }
-
   async searchTemplates(input: MedicalTemplateSearchInput): Promise<MedicalTemplate[]> {
-    return this.repository.searchTemplates(input);
+    const results = await coreContainer.medicalTemplate.searchTemplates(input as CoreMedicalTemplateSearchInput);
+    return results as unknown as MedicalTemplate[];
   }
 
   async createTemplate(input: MedicalTemplateCreateInput): Promise<MedicalTemplate> {
-    if (!input.title.trim()) {
-      throw new ValidationError('Template title is required');
-    }
-
-    const normalizedInput: MedicalTemplateCreateInput = {
-      ...input,
-      scope: normalizeScope(input.scope, input.clinicId),
-    };
-
-    if (normalizedInput.scope === 'clinic' && !normalizedInput.clinicId) {
-      throw new ValidationError('Clinic template requires clinic context');
-    }
-
-    return this.repository.createTemplate(normalizedInput);
+    const created = await coreContainer.medicalTemplate.createTemplate(input as CoreMedicalTemplateCreateInput);
+    return created as unknown as MedicalTemplate;
   }
 
   async updateTemplate(templateId: string, updates: TemplateUpdateInput): Promise<MedicalTemplate> {
-    if (updates.title !== undefined && !updates.title.trim()) {
-      throw new ValidationError('Template title is required');
-    }
-
-    const normalizedUpdates: TemplateUpdateInput = {
-      ...updates,
-      scope: updates.scope ? normalizeScope(updates.scope, updates.clinicId) : undefined,
-    };
-
-    if (normalizedUpdates.scope === 'clinic' && !normalizedUpdates.clinicId) {
-      throw new ValidationError('Clinic template requires clinic context');
-    }
-
-    return this.repository.updateTemplate(templateId, normalizedUpdates);
+    const updated = await coreContainer.medicalTemplate.updateTemplate(templateId, updates as CoreMedicalTemplateUpdateInput);
+    return updated as unknown as MedicalTemplate;
   }
 
   async deleteTemplate(templateId: string): Promise<void> {
-    await this.repository.updateTemplate(templateId, { isActive: false });
+    await coreContainer.medicalTemplate.deleteTemplate(templateId);
   }
 
   async markTemplateUsed(templateId: string): Promise<void> {
-    await this.repository.incrementUsage(templateId);
+    await coreContainer.medicalTemplate.markTemplateUsed(templateId);
   }
 
   applyTemplateContent(template: MedicalTemplate, context: TemplateVariableContext): unknown {
@@ -88,47 +57,7 @@ export class TemplateService {
   }
 
   toPrescriptionItems(template: MedicalTemplate): ConsultationPrescriptionInput[] {
-    if (template.templateType !== 'prescription_combo') {
-      return [];
-    }
-
-    if (!Array.isArray(template.content)) {
-      return [];
-    }
-
-    const rows = template.content as unknown[];
-
-    return rows
-      .map((row): ConsultationPrescriptionInput | null => {
-        if (!row || typeof row !== 'object') return null;
-        const record = row as Record<string, unknown>;
-        const medicationName = asString(record.medicationName);
-
-        if (!medicationName) return null;
-
-        const next: ConsultationPrescriptionInput = {
-          medicationName,
-          isPatientVisible: asBoolean(record.isPatientVisible, true),
-        };
-
-        const dosage = asString(record.dosage);
-        const route = asString(record.route);
-        const frequency = asString(record.frequency);
-        const instructions = asString(record.instructions);
-        const durationDays =
-          typeof record.durationDays === 'number' && Number.isFinite(record.durationDays)
-            ? Math.max(1, Math.round(record.durationDays))
-            : undefined;
-
-        if (dosage) next.dosage = dosage;
-        if (route) next.route = route;
-        if (frequency) next.frequency = frequency;
-        if (durationDays) next.durationDays = durationDays;
-        if (instructions) next.instructions = instructions;
-
-        return next;
-      })
-      .filter((item): item is ConsultationPrescriptionInput => item !== null);
+    return coreContainer.medicalTemplate.toPrescriptionItems(template as unknown as CoreMedicalTemplate);
   }
 }
 

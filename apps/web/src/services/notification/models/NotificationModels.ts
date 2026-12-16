@@ -1,23 +1,23 @@
 /**
  * Notification Domain Models
+ *
+ * `NotificationType` (the domain taxonomy) + the decision-engine output are SSOT
+ * in @queuemed/core and re-exported here. The remaining types in this file
+ * (channels, delivery DTOs, DB-backed templates) are web delivery-adapter
+ * concerns and stay local.
  */
+
+// SSOT: the notification taxonomy lives in core (shared with the decision engine).
+// Imported locally (so the interfaces below can reference it) and re-exported.
+import { NotificationType } from '@queuemed/core';
+export { NotificationType };
+export type { NotificationInstruction } from '@queuemed/core';
 
 export enum NotificationChannel {
   SMS = 'sms',
   WHATSAPP = 'whatsapp',
   EMAIL = 'email',
   PUSH = 'push',
-}
-
-export enum NotificationType {
-  APPOINTMENT_CONFIRMED = 'appointment_confirmed',
-  POSITION_UPDATE = 'position_update',
-  ALMOST_YOUR_TURN = 'almost_your_turn',
-  YOUR_TURN = 'your_turn',
-  APPOINTMENT_DELAYED = 'appointment_delayed',
-  APPOINTMENT_CANCELLED = 'appointment_cancelled',
-  PATIENT_ABSENT = 'patient_absent',
-  GRACE_PERIOD_ENDING = 'grace_period_ending',
 }
 
 export enum NotificationStatus {

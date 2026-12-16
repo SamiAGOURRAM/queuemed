@@ -1,13 +1,13 @@
 /**
- * Wait Time Estimation Orchestrator
- * 
- * Event-driven service that ONLY recalculates wait times when disruptions occur.
- * 
- * Philosophy:
- * - Normal flow: Show scheduled time (no estimation needed)
- * - Disruption detected: Calculate and show estimated time
- * 
- * This avoids unnecessary computation and provides clearer UX.
+ * Wait Time Estimation Orchestrator — web delivery-mechanism only.
+ *
+ * Event-driven: ONLY triggers a recalculation when a disruption occurs (vs.
+ * recalculating on every tick). This class owns WHEN to recalculate (event
+ * subscriptions, debounce, periodic "running over" check) by wiring the
+ * web's UI event bus and browser timers; WHAT happens (estimation rules,
+ * disruption checks, persistence) is `@queuemed/core`'s
+ * `WaitTimeEstimationService` / `DisruptionDetector` (the SSOT also used by
+ * the AI agent).
  */
 
 import { eventBus } from '../shared/events/EventBus';
@@ -22,8 +22,7 @@ import type {
   PatientAddedToQueueEvent,
   PatientCalledEvent,
 } from '../queue/events/QueueEvents';
-import { waitTimeEstimationService } from './WaitTimeEstimationService';
-import { QueueRepository } from '../queue/repositories/QueueRepository';
+import { coreContainer } from '../core/coreContainer';
 import { QueueConfig } from '@/config/QueueConfig';
 import {
   Disruption,
@@ -32,16 +31,11 @@ import {
 } from '../queue/models/QueueModels';
 
 export class WaitTimeEstimationOrchestrator {
-  private repository: QueueRepository;
   private isInitialized = false;
   private disruptionBuffer: Map<string, Disruption[]> = new Map(); // clinicId -> disruptions
   private recalculationDebounce: Map<string, NodeJS.Timeout> = new Map(); // clinicId -> timeout
   private unsubscribeFunctions: (() => void)[] = [];
   private periodicCheckInterval: NodeJS.Timeout | null = null;
-
-  constructor(repository?: QueueRepository) {
-    this.repository = repository || new QueueRepository();
-  }
 
   /**
    * Initialize event subscriptions
@@ -73,7 +67,7 @@ export class WaitTimeEstimationOrchestrator {
       eventBus.subscribe(QueueEventType.QUEUE_POSITION_CHANGED, this.handleQueuePositionChanged.bind(this))
     );
 
-    // Patient actions (only check for late arrival - doesn't affect others)
+    // Patient actions (only check for disruption - doesn't affect others)
     this.unsubscribeFunctions.push(
       eventBus.subscribe(QueueEventType.PATIENT_CHECKED_IN, this.handlePatientCheckedIn.bind(this))
     );
@@ -98,17 +92,14 @@ export class WaitTimeEstimationOrchestrator {
 
     logger.info('Cleaning up Wait Time Estimation Orchestrator');
 
-    // Unsubscribe from all events
     this.unsubscribeFunctions.forEach(unsub => unsub());
     this.unsubscribeFunctions = [];
 
-    // Stop periodic check
     if (this.periodicCheckInterval) {
       clearInterval(this.periodicCheckInterval);
       this.periodicCheckInterval = null;
     }
 
-    // Clear debounce timers
     this.recalculationDebounce.forEach(timeout => clearTimeout(timeout));
     this.recalculationDebounce.clear();
 
@@ -117,16 +108,13 @@ export class WaitTimeEstimationOrchestrator {
 
   /**
    * Schedules a recalculation for a given clinic, debouncing multiple calls.
-   * @param clinicId The ID of the clinic for which to recalculate wait times.
    */
-  private async scheduleRecalculation(clinicId: string): Promise<void> {
-    // Clear any existing debounce timeout for this clinic
+  private scheduleRecalculation(clinicId: string): void {
     const existingTimeout = this.recalculationDebounce.get(clinicId);
     if (existingTimeout) {
       clearTimeout(existingTimeout);
     }
 
-    // Set new timeout
     const timeout = setTimeout(async () => {
       await this.recalculateForClinic(clinicId);
       this.recalculationDebounce.delete(clinicId);
@@ -135,11 +123,6 @@ export class WaitTimeEstimationOrchestrator {
     this.recalculationDebounce.set(clinicId, timeout);
   }
 
-  /**
-   * Records a disruption event for a clinic.
-   * @param clinicId The ID of the clinic where the disruption occurred.
-   * @param disruption The disruption event details.
-   */
   private recordDisruption(clinicId: string, disruption: Disruption): void {
     if (!this.disruptionBuffer.has(clinicId)) {
       this.disruptionBuffer.set(clinicId, []);
@@ -149,8 +132,8 @@ export class WaitTimeEstimationOrchestrator {
   }
 
   /**
-   * Handle patient called - staff action
-   * When staff calls a patient, recalculate wait times for remaining patients
+   * Handle patient called - staff action. Queue state changed, so recalculate
+   * wait times for all remaining waiting patients.
    */
   private async handlePatientCalled(event: PatientCalledEvent): Promise<void> {
     try {
@@ -158,48 +141,36 @@ export class WaitTimeEstimationOrchestrator {
         appointmentId: event.appointmentId,
         clinicId: event.clinicId,
       });
-
-      // When a patient is called, the queue state changes
-      // Recalculate wait times for all remaining waiting patients
-      await this.scheduleRecalculation(event.clinicId);
+      this.scheduleRecalculation(event.clinicId);
     } catch (error) {
       logger.error('Error handling patient called', error as Error, { eventId: event.eventId });
     }
   }
 
   /**
-   * Handle patient check-in - detect late arrival (patient action)
-   * Only affects this patient, doesn't trigger recalculation for others
+   * Handle patient check-in (patient action). Delegates the late-arrival /
+   * disruption check to core; only this one patient's check-in needs the
+   * check, so it doesn't affect others unless core reports a disruption.
    */
   private async handlePatientCheckedIn(event: PatientCheckedInEvent): Promise<void> {
     try {
-      const appointment = await this.repository.getQueueEntryById(event.appointmentId);
-      if (!appointment) return;
+      const disruption = await coreContainer.disruptionDetector.checkDisruption(event.appointmentId);
+      if (!disruption.hasDisruption) return;
 
-      // Check if patient arrived late
-      if (appointment.checkedInAt && appointment.scheduledTime && appointment.appointmentDate) {
-        const scheduledDateTime = this.parseScheduledDateTime(appointment.appointmentDate, appointment.scheduledTime);
-        const checkedInDateTime = appointment.checkedInAt;
+      logger.info('Disruption detected on check-in', {
+        appointmentId: event.appointmentId,
+        reasons: disruption.disruptionReasons,
+      });
 
-        const latenessMinutes = (checkedInDateTime.getTime() - scheduledDateTime.getTime()) / 60000;
+      this.recordDisruption(event.clinicId, {
+        type: DisruptionType.LATE_ARRIVAL,
+        appointmentId: event.appointmentId,
+        clinicId: event.clinicId,
+        reason: disruption.disruptionReasons.join('; '),
+        timestamp: new Date(),
+      });
 
-        if (latenessMinutes > QueueConfig.DEFAULTS.LATE_ARRIVAL_THRESHOLD_MINUTES) {
-          logger.info('Late arrival detected', {
-            appointmentId: event.appointmentId,
-            latenessMinutes,
-          });
-
-          this.recordDisruption(event.clinicId, {
-            type: DisruptionType.LATE_ARRIVAL,
-            appointmentId: event.appointmentId,
-            clinicId: event.clinicId,
-            reason: `Patient arrived ${Math.round(latenessMinutes)} minutes late`,
-            timestamp: new Date(),
-          });
-
-          await this.scheduleRecalculation(event.clinicId);
-        }
-      }
+      this.scheduleRecalculation(event.clinicId);
     } catch (error) {
       logger.error('Error handling patient check-in', error as Error, { eventId: event.eventId });
     }
@@ -208,7 +179,7 @@ export class WaitTimeEstimationOrchestrator {
   /**
    * Handle patient marked absent - always triggers recalculation
    */
-  private async handlePatientMarkedAbsent(event: PatientMarkedAbsentEvent): Promise<void> {
+  private handlePatientMarkedAbsent(event: PatientMarkedAbsentEvent): void {
     try {
       logger.info('Patient marked absent - triggering recalculation', {
         appointmentId: event.appointmentId,
@@ -223,7 +194,7 @@ export class WaitTimeEstimationOrchestrator {
         timestamp: new Date(),
       });
 
-      await this.scheduleRecalculation(event.clinicId);
+      this.scheduleRecalculation(event.clinicId);
     } catch (error) {
       logger.error('Error handling patient marked absent', error as Error, { eventId: event.eventId });
     }
@@ -232,7 +203,7 @@ export class WaitTimeEstimationOrchestrator {
   /**
    * Handle patient returned - always triggers recalculation
    */
-  private async handlePatientReturned(event: PatientReturnedEvent): Promise<void> {
+  private handlePatientReturned(event: PatientReturnedEvent): void {
     try {
       logger.info('Patient returned - triggering recalculation', {
         appointmentId: event.appointmentId,
@@ -247,72 +218,41 @@ export class WaitTimeEstimationOrchestrator {
         timestamp: new Date(),
       });
 
-      await this.scheduleRecalculation(event.clinicId);
+      this.scheduleRecalculation(event.clinicId);
     } catch (error) {
       logger.error('Error handling patient returned', error as Error, { eventId: event.eventId });
     }
   }
 
   /**
-   * Handle appointment status change - detect unusual duration
-   * When an appointment completes, check if it took longer/shorter than expected
-   * and recalculate wait times for all remaining patients in the queue
+   * Handle appointment status change. On completion, always recalculates wait
+   * times for remaining patients (the completion itself is a queue state
+   * change); core's disruption check supplies the logged reason when the
+   * duration was unusual.
    */
   private async handleAppointmentStatusChanged(event: AppointmentStatusChangedEvent): Promise<void> {
     try {
       const payload = event.payload;
-
-      // Only check when appointment is completed (staff action)
       if (payload.newStatus !== AppointmentStatus.COMPLETED) return;
 
-      const appointment = await this.repository.getQueueEntryById(event.appointmentId);
-      if (!appointment) return;
-
-      let shouldRecalculate = false;
-      let disruptionReason = '';
-
-      // Check if duration was unusual
-      if (appointment.checkedInAt && appointment.actualEndTime && appointment.estimatedDurationMinutes) {
-        // Service duration = time from check-in (entry) to completion
-        const actualDuration = (appointment.actualEndTime.getTime() - appointment.checkedInAt.getTime()) / 60000;
-        const estimatedDuration = appointment.estimatedDurationMinutes;
-        const difference = actualDuration - estimatedDuration;
-
-        if (Math.abs(difference) > QueueConfig.DEFAULTS.APPOINTMENT_RUN_OVER_THRESHOLD_MINUTES) {
-          const disruptionType = difference > 0
-            ? DisruptionType.LONGER_THAN_EXPECTED
-            : DisruptionType.SHORTER_THAN_EXPECTED;
-
-          logger.info('Unusual appointment duration detected', {
-            appointmentId: event.appointmentId,
-            actualDuration: Math.round(actualDuration),
-            estimatedDuration,
-            difference: Math.round(difference),
-          });
-
-          disruptionReason = `Appointment took ${Math.round(difference)} minutes ${difference > 0 ? 'longer' : 'less'} than expected`;
-          shouldRecalculate = true;
-
-          this.recordDisruption(event.clinicId, {
-            type: disruptionType,
-            appointmentId: event.appointmentId,
-            clinicId: event.clinicId,
-            reason: disruptionReason,
-            timestamp: new Date(),
-          });
-        }
+      const disruption = await coreContainer.disruptionDetector.checkDisruption(event.appointmentId);
+      if (disruption.hasDisruption) {
+        this.recordDisruption(event.clinicId, {
+          type: DisruptionType.LONGER_THAN_EXPECTED,
+          appointmentId: event.appointmentId,
+          clinicId: event.clinicId,
+          reason: disruption.disruptionReasons.join('; '),
+          timestamp: new Date(),
+        });
       }
 
-      // Always recalculate when appointment completes (even if duration was normal)
-      // This ensures remaining patients get updated wait times
-      // The completion itself is a queue state change that affects everyone
       logger.info('Appointment completed - recalculating wait times for remaining patients', {
         appointmentId: event.appointmentId,
         clinicId: event.clinicId,
-        reason: shouldRecalculate ? disruptionReason : 'Normal completion - updating queue',
+        reason: disruption.hasDisruption ? disruption.disruptionReasons.join('; ') : 'Normal completion - updating queue',
       });
 
-      await this.scheduleRecalculation(event.clinicId);
+      this.scheduleRecalculation(event.clinicId);
     } catch (error) {
       logger.error('Error handling appointment status change', error as Error, { eventId: event.eventId });
     }
@@ -321,7 +261,7 @@ export class WaitTimeEstimationOrchestrator {
   /**
    * Handle queue position change - manual override
    */
-  private async handleQueuePositionChanged(event: QueuePositionChangedEvent): Promise<void> {
+  private handleQueuePositionChanged(event: QueuePositionChangedEvent): void {
     try {
       logger.info('Queue position changed - triggering recalculation', {
         appointmentId: event.appointmentId,
@@ -336,7 +276,7 @@ export class WaitTimeEstimationOrchestrator {
         timestamp: new Date(),
       });
 
-      await this.scheduleRecalculation(event.clinicId);
+      this.scheduleRecalculation(event.clinicId);
     } catch (error) {
       logger.error('Error handling queue position change', error as Error, { eventId: event.eventId });
     }
@@ -347,12 +287,11 @@ export class WaitTimeEstimationOrchestrator {
    */
   private async handlePatientAdded(event: PatientAddedToQueueEvent): Promise<void> {
     try {
-      const appointment = await this.repository.getQueueEntryById(event.appointmentId);
+      const appointment = await coreContainer.queue.getQueueEntry(event.appointmentId).catch(() => null);
       if (!appointment) return;
 
-      // Check if emergency or walk-in (disrupts normal flow)
       const isEmergency = appointment.appointmentType === 'emergency';
-      const isWalkIn = (appointment as any).isWalkIn === true;
+      const isWalkIn = appointment.isWalkIn === true;
 
       if (isEmergency || isWalkIn) {
         logger.info('Emergency/walk-in patient added - triggering recalculation', {
@@ -370,7 +309,7 @@ export class WaitTimeEstimationOrchestrator {
           timestamp: new Date(),
         });
 
-        await this.scheduleRecalculation(event.clinicId);
+        this.scheduleRecalculation(event.clinicId);
       }
     } catch (error) {
       logger.error('Error handling patient added', error as Error, { eventId: event.eventId });
@@ -381,12 +320,10 @@ export class WaitTimeEstimationOrchestrator {
    * Periodic check for appointments running over time
    */
   private startPeriodicCheck(): void {
-    // Clear any existing interval
     if (this.periodicCheckInterval) {
       clearInterval(this.periodicCheckInterval);
     }
 
-    // Check for running over appointments periodically
     this.periodicCheckInterval = setInterval(() => {
       this.checkRunningOverAppointments();
     }, QueueConfig.DEFAULTS.PERIODIC_CHECK_INTERVAL_MINUTES * 60 * 1000);
@@ -394,50 +331,32 @@ export class WaitTimeEstimationOrchestrator {
 
   /**
    * Check for appointments that are running over their scheduled time
+   * (the "running over" rule itself lives in core).
    */
   private async checkRunningOverAppointments(): Promise<void> {
     try {
       const now = new Date();
-      const inProgressAppointments = await this.repository.getInProgressAppointments(now);
+      const overrunning = await coreContainer.waitTimeEstimation.findRunningOverAppointments(
+        now,
+        QueueConfig.DEFAULTS.APPOINTMENT_RUN_OVER_THRESHOLD_MINUTES,
+      );
 
-      for (const appointment of inProgressAppointments) {
-        if (!appointment.checkedInAt || !appointment.scheduledTime || !appointment.appointmentDate) continue;
+      for (const { appointmentId, clinicId, overTimeMinutes } of overrunning) {
+        logger.info('Appointment running over detected', {
+          appointmentId,
+          clinicId,
+          overTimeMinutes: Math.round(overTimeMinutes),
+        });
 
-        const checkedInDateTime = appointment.checkedInAt;
-        const estimatedDuration = appointment.estimatedDurationMinutes || 30;
-        // Expected end time = check-in time + estimated duration
-        const expectedEndTime = new Date(checkedInDateTime.getTime() + estimatedDuration * 60000);
+        this.recordDisruption(clinicId, {
+          type: DisruptionType.APPOINTMENT_RUNNING_OVER,
+          appointmentId,
+          clinicId,
+          reason: `Appointment running ${Math.round(overTimeMinutes)} minutes over expected time`,
+          timestamp: now,
+        });
 
-        // Check if appointment is still in progress (has checked_in_at but no actual_end_time)
-        const isStillInProgress = appointment.checkedInAt && !appointment.actualEndTime;
-
-        // If appointment is running over expected end time (and still in progress)
-        if (isStillInProgress && now > expectedEndTime) {
-          const overTimeMinutes = (now.getTime() - expectedEndTime.getTime()) / 60000;
-
-          // Get clinic config or use default
-          // Note: In a real implementation, we should fetch this from the repository cache
-          // For now, we'll use the system default as the baseline, but ideally we pass the config in
-          const threshold = QueueConfig.DEFAULTS.APPOINTMENT_RUN_OVER_THRESHOLD_MINUTES;
-
-          if (overTimeMinutes > threshold) {
-            logger.info('Appointment running over detected', {
-              appointmentId: appointment.id,
-              clinicId: appointment.clinicId,
-              overTimeMinutes: Math.round(overTimeMinutes),
-            });
-
-            this.recordDisruption(appointment.clinicId, {
-              type: DisruptionType.APPOINTMENT_RUNNING_OVER,
-              appointmentId: appointment.id,
-              clinicId: appointment.clinicId,
-              reason: `Appointment running ${Math.round(overTimeMinutes)} minutes over expected time`,
-              timestamp: now,
-            });
-
-            await this.scheduleRecalculation(appointment.clinicId);
-          }
-        }
+        this.scheduleRecalculation(clinicId);
       }
     } catch (error) {
       logger.error('Error checking running over appointments', error as Error);
@@ -445,74 +364,16 @@ export class WaitTimeEstimationOrchestrator {
   }
 
   /**
-   * Recalculate wait times for all waiting patients in a clinic
+   * Recalculate (and persist) wait times for all waiting patients in a clinic.
    */
   private async recalculateForClinic(clinicId: string): Promise<void> {
     try {
       logger.info('Recalculating wait times for clinic', { clinicId });
-
-      const now = new Date();
-      const appointments = await this.repository.getWaitingAppointments(clinicId, now);
-
-      if (appointments.length === 0) {
-        logger.debug('No waiting appointments to recalculate', { clinicId });
-        return;
-      }
-
-      const updates: { id: string;[key: string]: any }[] = [];
-
-      // Recalculate for each appointment
-      // We can run these in parallel as they are independent
-      await Promise.all(appointments.map(async (appt) => {
-        try {
-          // Clear cache before recalculating to ensure fresh data
-          waitTimeEstimationService.clearCache(appt.id);
-          const estimation = await waitTimeEstimationService.estimateWaitTime(appt.id, { bypassCache: true });
-
-          // Update appointment with new estimation
-          const estimatedStartTime = new Date(Date.now() + estimation.waitTimeMinutes * 60000);
-
-          updates.push({
-            id: appt.id,
-            predicted_wait_time: estimation.waitTimeMinutes,
-            predicted_start_time: estimatedStartTime.toISOString(),
-            prediction_confidence: estimation.confidence,
-            last_prediction_update: new Date().toISOString(),
-          });
-
-          logger.debug('Recalculated wait time for appointment', {
-            appointmentId: appt.id,
-            waitTime: estimation.waitTimeMinutes,
-            mode: estimation.mode,
-          });
-        } catch (error) {
-          logger.warn('Failed to recalculate wait time for appointment', {
-            appointmentId: appt.id,
-            error: error instanceof Error ? error.message : String(error),
-          });
-        }
-      }));
-
-      // Batch update all appointments
-      if (updates.length > 0) {
-        await this.repository.batchUpdateAppointments(updates);
-      }
-
-      logger.info('Completed recalculation for clinic', {
-        clinicId,
-        appointmentsRecalculated: updates.length,
-      });
+      const updates = await coreContainer.waitTimeEstimation.recalculateForClinic(clinicId);
+      logger.info('Completed recalculation for clinic', { clinicId, appointmentsRecalculated: updates.length });
     } catch (error) {
       logger.error('Error recalculating for clinic', error as Error, { clinicId });
     }
-  }
-
-  /**
-   * Parse scheduled date and time into Date object
-   */
-  private parseScheduledDateTime(appointmentDate: Date, scheduledTime: string): Date {
-    const dateStr = appointmentDate.toISOString().split('T')[0];
-    return new Date(`${dateStr}T${scheduledTime}`);
   }
 
   /**
@@ -525,4 +386,3 @@ export class WaitTimeEstimationOrchestrator {
 
 // Export singleton instance
 export const waitTimeEstimationOrchestrator = new WaitTimeEstimationOrchestrator();
-

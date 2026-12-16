@@ -16,6 +16,8 @@ import type {
   UpdateAppointmentPaymentDTO,
   PublicQueueStatus,
   CreateQueueEntryDTO,
+  ClinicResourceAvailability,
+  ClinicQueueConfig,
 } from '../../types.js';
 
 /** Audit-trail record for a manual queue action (e.g. reorder). */
@@ -35,6 +37,11 @@ export interface IQueueRepository {
 
   /** Get a single queue entry by appointment ID. */
   getQueueEntry(appointmentId: string): Promise<QueueEntry | null>;
+
+  /** Reason-for-visit + notes for an appointment (presentation detail read). */
+  getAppointmentMeta(
+    appointmentId: string,
+  ): Promise<{ reasonForVisit?: string; notes?: string }>;
 
   /** Resolve the clinic's effective queue mode for a date. */
   getEffectiveQueueMode(clinicId: string, date: string): Promise<QueueMode | null>;
@@ -75,6 +82,21 @@ export interface IQueueRepository {
 
   /** Next free queue position for a clinic on a date (max position + 1). */
   getNextQueuePosition(clinicId: string, date: Date): Promise<number>;
+
+  /** Absent records for a clinic within a marked-absent date range (desc). */
+  getAbsentPatients(clinicId: string, startDate: string, endDate: string): Promise<AbsentPatient[]>;
+
+  /**
+   * Absent records whose grace period has expired and are still unresolved
+   * (not returned, not auto-cancelled), at or before `referenceTime`.
+   */
+  getPendingGraceExpiries(referenceTime: Date, clinicId?: string): Promise<AbsentPatient[]>;
+
+  /** Bookable resources for a clinic with current occupancy. */
+  getAvailableClinicResources(clinicId: string): Promise<ClinicResourceAvailability[]>;
+
+  /** Clinic queue config (grace/overflow/capacity) resolved from a staff id. */
+  getClinicQueueConfigByStaffId(staffId: string): Promise<ClinicQueueConfig | null>;
 
   /** Insert an `absent_patients` record when a patient is marked absent. */
   createAbsentPatient(
@@ -129,8 +151,15 @@ export interface IQueueRepository {
   /** Record a manual queue action in the `queue_overrides` audit trail. */
   createQueueOverride(input: QueueOverrideInput): Promise<void>;
 
-  /** Cancel an appointment. */
-  cancelAppointment(appointmentId: string, reason?: string): Promise<void>;
+  /**
+   * Cancel an appointment via the `cancel_appointment` RPC (RLS-aware) and
+   * return the updated entry. Shared by the web UI and the AI agent so both
+   * cancel through one authorized path.
+   */
+  cancelAppointment(appointmentId: string, cancelledBy: string, reason?: string): Promise<QueueEntry>;
+
+  /** Check a patient in (present + waiting + checked_in_at). */
+  checkInPatient(appointmentId: string): Promise<QueueEntry>;
 
   /** Get all queue entries for a patient (by patients.uuid, not auth userId). */
   getQueueEntriesByPatient(patientId: string): Promise<QueueEntry[]>;

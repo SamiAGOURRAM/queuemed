@@ -4,43 +4,6 @@
  */
 
 import { vi } from 'vitest';
-import type { QueueRepository } from '@/services/queue/repositories/QueueRepository';
-import type { StaffRepository } from '@/services/staff/repositories/StaffRepository';
-import { createMockQueueEntry } from './testHelpers';
-import { createMockPatientProfile } from './testHelpers';
-
-/**
- * Create a mock QueueRepository
- */
-export function createMockQueueRepository(): Partial<QueueRepository> {
-  return {
-    getDailySchedule: vi.fn(),
-    getQueueEntryById: vi.fn(),
-    updateQueueEntry: vi.fn(),
-    checkInPatient: vi.fn(),
-    createAbsentPatient: vi.fn(),
-    markPatientReturned: vi.fn(),
-    createQueueOverride: vi.fn(),
-    getClinicEstimationConfigByStaffId: vi.fn(),
-    recordActualWaitTime: vi.fn(),
-    recordWaitTimePredictions: vi.fn(),
-  };
-}
-
-/**
- * Create a mock StaffRepository
- */
-export function createMockStaffRepository(): Partial<StaffRepository> {
-  return {
-    getStaffById: vi.fn(),
-    getStaffByUser: vi.fn(),
-    getStaffByClinic: vi.fn(),
-    getStaffByClinicAndUser: vi.fn(),
-    addStaff: vi.fn(),
-    updateStaff: vi.fn(),
-    removeStaff: vi.fn(),
-  };
-}
 
 /**
  * Helper to reset all mocks

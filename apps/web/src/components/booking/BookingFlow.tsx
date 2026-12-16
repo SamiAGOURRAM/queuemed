@@ -4,6 +4,7 @@ import { supabase } from "@/integrations/supabase/client";
 import { useAuth } from "@/hooks/useAuth";
 import { clinicService } from "@/services/clinic";
 import { staffService } from "@/services/staff";
+import { coreContainer } from "@/services/core/coreContainer";
 import { bookingService } from "@/services/booking/BookingService";
 import { QueueMode } from "@/services/queue/models/QueueModels";
 import { Card } from "@/components/ui/card";
@@ -115,34 +116,29 @@ const BookingFlow = () => {
     try {
       const clinicStaff = await staffService.getStaffByClinic(clinicId);
 
-      const doctorOptions = await Promise.all(
-        clinicStaff.map(async (member, index) => {
-          let profileName: string | null | undefined;
-          if (member.userId) {
-            const { data: profile } = await supabase
-              .from("profiles")
-              .select("full_name")
-              .eq("id", member.userId)
-              .maybeSingle();
-            profileName = profile?.full_name;
-          }
-
-          const fallbackName = member.specialization
-            ? `${member.specialization} Specialist`
-            : `Doctor ${index + 1}`;
-
-          return {
-            id: member.id,
-            userId: member.userId,
-            fullName: profileName || fallbackName,
-            role: member.role,
-            specialization: member.specialization,
-            appointmentTypesOverride: Array.isArray(member.appointmentTypesOverride)
-              ? member.appointmentTypesOverride
-              : undefined,
-          } as DoctorOption;
-        })
+      // Resolve all doctor display names in one batched core call (was N+1).
+      const displayNames = await coreContainer.profile.getDisplayNames(
+        clinicStaff.map((member) => member.userId).filter((id): id is string => Boolean(id)),
       );
+
+      const doctorOptions = clinicStaff.map((member, index) => {
+        const profileName = member.userId ? displayNames.get(member.userId) : undefined;
+
+        const fallbackName = member.specialization
+          ? `${member.specialization} Specialist`
+          : `Doctor ${index + 1}`;
+
+        return {
+          id: member.id,
+          userId: member.userId,
+          fullName: profileName || fallbackName,
+          role: member.role,
+          specialization: member.specialization,
+          appointmentTypesOverride: Array.isArray(member.appointmentTypesOverride)
+            ? member.appointmentTypesOverride
+            : undefined,
+        } as DoctorOption;
+      });
 
       setDoctors(doctorOptions);
 

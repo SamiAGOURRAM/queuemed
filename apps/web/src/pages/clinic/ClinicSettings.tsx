@@ -3,7 +3,8 @@ import { useNavigate, useSearchParams } from "react-router-dom";
 import { useTranslation } from "react-i18next";
 import { useAuth } from "@/hooks/useAuth";
 import { useClinicPermissions } from "@/hooks/useClinicPermissions";
-import { supabase } from "@/integrations/supabase/client";
+import { coreContainer } from "@/services/core/coreContainer";
+import type { Clinic, ClinicResource } from "@queuemed/core";
 import { clinicService } from "@/services/clinic";
 import { staffService, type StaffProfile } from "@/services/staff";
 import {
@@ -43,8 +44,7 @@ import {
 } from "lucide-react";
 import { toast } from "@/hooks/use-toast";
 import { cn } from "@/lib/utils";
-import { normalizeRoleKey, type ClinicRoleDefinition } from "@/lib/clinicRolePermissions";
-import type { Database } from "@/integrations/supabase/types";
+import { isProviderRole, type ClinicRoleDefinition } from "@/lib/clinicRolePermissions";
 
 interface WorkingDayConfig {
   available?: boolean;
@@ -82,9 +82,7 @@ interface PaymentMethods {
   online: boolean;
 }
 
-type ClinicRow = Database["public"]["Tables"]["clinics"]["Row"];
-type ClinicResourceRow = Database["public"]["Tables"]["clinic_resources"]["Row"];
-type ProfileNameRow = Pick<Database["public"]["Tables"]["profiles"]["Row"], "id" | "full_name">;
+// Clinic / ClinicResource are SSOT in @queuemed/core (read/CRUD via coreContainer.clinic).
 
 interface NewClinicResource {
   name: string;
@@ -206,7 +204,7 @@ function cloneAppointmentTypes(types: AppointmentType[]): AppointmentType[] {
   return types.map((type) => ({ ...type }));
 }
 
-const parseClinicSettings = (settings: ClinicRow["settings"] | null): ClinicSettingsShape => {
+const parseClinicSettings = (settings: unknown): ClinicSettingsShape => {
   if (!settings || typeof settings !== "object") {
     return {};
   }
@@ -219,16 +217,6 @@ const parseQueueMode = (mode: unknown): QueueMode => {
   }
   throw new Error(`Unsupported queue mode in clinic settings: ${String(mode)}`);
 };
-
-function isProviderRole(roleKey: string, roleDefinitions: ClinicRoleDefinition[]): boolean {
-  const normalizedRoleKey = normalizeRoleKey(roleKey || "staff");
-  if (normalizedRoleKey === "doctor") {
-    return true;
-  }
-
-  const role = roleDefinitions.find((roleDefinition) => roleDefinition.key === normalizedRoleKey);
-  return role?.baseRole === "doctor";
-}
 
 export default function ClinicSettings() {
   const { t } = useTranslation();
@@ -247,7 +235,7 @@ export default function ClinicSettings() {
   const canViewSettings = can("view_clinic_settings") || can("manage_clinic_settings");
   const canManageSettings = can("manage_clinic_settings");
   
-  const [clinic, setClinic] = useState<ClinicRow | null>(null);
+  const [clinic, setClinic] = useState<Clinic | null>(null);
   const [saving, setSaving] = useState(false);
 
   // Basic Info State
@@ -279,7 +267,7 @@ export default function ClinicSettings() {
   const [queueModePreview, setQueueModePreview] = useState<QueueModePreviewResult | null>(null);
   const [queueModePreviewLoading, setQueueModePreviewLoading] = useState(false);
 
-  const [resources, setResources] = useState<ClinicResourceRow[]>([]);
+  const [resources, setResources] = useState<ClinicResource[]>([]);
   const [resourcesLoading, setResourcesLoading] = useState(false);
   const [resourceSavingId, setResourceSavingId] = useState<string | null>(null);
   const [resourcePendingDeleteId, setResourcePendingDeleteId] = useState<string | null>(null);
@@ -315,9 +303,9 @@ export default function ClinicSettings() {
   const canPotentiallyEditOwnDoctorOverrides =
     !canManageSettings
     && Boolean(scopedStaffProfile?.id)
-    && scopedStaffProfile?.user_id === user?.id
-    && isProviderRole(scopedStaffProfile?.role || "staff", roleDefinitions)
-    && scopedStaffProfile?.user_id !== clinic?.owner_id;
+    && scopedStaffProfile?.userId === user?.id
+    && isProviderRole(scopedStaffProfile?.role, roleDefinitions)
+    && scopedStaffProfile?.userId !== clinic?.ownerId;
 
   const resourceTypeOptions = [
     { value: "room", label: t("clinicSettings.resources.types.room", "Room") },
@@ -328,13 +316,10 @@ export default function ClinicSettings() {
 
   const fetchClinic = useCallback(async () => {
     if (!scopedClinic?.id) return;
-    const { data, error } = await supabase
-      .from("clinics")
-      .select("*")
-      .eq("id", scopedClinic.id)
-      .single();
-
-    if (error) {
+    let data: Clinic;
+    try {
+      data = await coreContainer.clinic.getClinic(scopedClinic.id);
+    } catch {
       toast({
         title: "Error",
         description: "Failed to load clinic data",
@@ -346,9 +331,9 @@ export default function ClinicSettings() {
     if (data) {
       setClinic(data);
       setName(data.name || "");
-      setNameAr(data.name_ar || "");
+      setNameAr(data.nameAr || "");
       setSpecialty(data.specialty || "");
-      setPhone(data.phone || "");
+      setPhone(data.phoneNumber || "");
       setEmail(data.email || "");
       setAddress(data.address || "");
       setCity(data.city || "");
@@ -390,25 +375,18 @@ export default function ClinicSettings() {
     if (!scopedClinic?.id) return;
 
     setResourcesLoading(true);
-    const { data, error } = await supabase
-      .from("clinic_resources")
-      .select("*")
-      .eq("clinic_id", scopedClinic.id)
-      .order("display_order", { ascending: true })
-      .order("name", { ascending: true });
-
-    if (error) {
+    try {
+      const data = await coreContainer.clinic.listResources(scopedClinic.id);
+      setResources(data);
+    } catch {
       toast({
         title: t("errors.error", "Error"),
         description: t("clinicSettings.resources.toasts.loadFailed", "Failed to load clinic resources"),
         variant: "destructive",
       });
+    } finally {
       setResourcesLoading(false);
-      return;
     }
-
-    setResources(data ?? []);
-    setResourcesLoading(false);
   }, [scopedClinic, t]);
 
   useEffect(() => {
@@ -434,8 +412,8 @@ export default function ClinicSettings() {
     try {
       const clinicStaff = await staffService.getStaffByClinic(scopedClinic.id);
       const providers = clinicStaff
-        .filter((member) => isProviderRole(member.role || "staff", roleDefinitions))
-        .filter((member) => member.userId !== clinic.owner_id);
+        .filter((member) => isProviderRole(member.role, roleDefinitions))
+        .filter((member) => member.userId !== clinic.ownerId);
 
       let editableProviders = canManageSettings
         ? providers
@@ -445,8 +423,8 @@ export default function ClinicSettings() {
         const fallbackSelfProvider = await staffService.getStaffByClinicAndUser(scopedClinic.id, user.id);
         if (
           fallbackSelfProvider
-          && fallbackSelfProvider.userId !== clinic.owner_id
-          && isProviderRole(fallbackSelfProvider.role || "staff", roleDefinitions)
+          && fallbackSelfProvider.userId !== clinic.ownerId
+          && isProviderRole(fallbackSelfProvider.role, roleDefinitions)
         ) {
           editableProviders = [fallbackSelfProvider];
         }
@@ -456,20 +434,11 @@ export default function ClinicSettings() {
       const profileNameByUserId = new Map<string, string>();
 
       if (userIds.length > 0) {
-        const { data: profileData, error: profileError } = await supabase
-          .from("profiles")
-          .select("id, full_name")
-          .in("id", userIds);
-
-        if (profileError) {
-          throw profileError;
-        }
-
-        const profileRows = (profileData as ProfileNameRow[] | null) ?? [];
-        for (const profileRow of profileRows) {
-          const fullName = profileRow.full_name.trim();
-          if (fullName.length > 0) {
-            profileNameByUserId.set(profileRow.id, fullName);
+        const displayNames = await coreContainer.profile.getDisplayNames(userIds);
+        for (const [id, fullName] of displayNames) {
+          const trimmed = fullName?.trim() ?? "";
+          if (trimmed.length > 0) {
+            profileNameByUserId.set(id, trimmed);
           }
         }
       }
@@ -510,8 +479,8 @@ export default function ClinicSettings() {
 
           if (
             scopedStaffProfile
-            && scopedStaffProfile.user_id === user?.id
-            && isProviderRole(scopedStaffProfile.role || "staff", roleDefinitions)
+            && scopedStaffProfile.userId === user?.id
+            && isProviderRole(scopedStaffProfile.role, roleDefinitions)
           ) {
             return scopedStaffProfile.id;
           }
@@ -648,8 +617,7 @@ export default function ClinicSettings() {
         appointment_types: appointmentTypes,
       };
 
-      const { error } = await supabase.from("clinics").update({ settings: updatedSettings }).eq("id", clinic.id);
-      if (error) throw error;
+      await clinicService.updateClinicSettings(clinic.id, updatedSettings);
       toast({ title: "Saved", description: "Settings updated" });
     } catch (error: any) {
       toast({ title: "Error", description: error.message, variant: "destructive" });
@@ -757,7 +725,7 @@ export default function ClinicSettings() {
 
   const updateResourceLocal = (
     resourceId: string,
-    updates: Partial<Pick<ClinicResourceRow, "name" | "resource_type" | "capacity" | "notes" | "is_active" | "display_order">>
+    updates: Partial<Pick<ClinicResource, "name" | "resourceType" | "capacity" | "notes" | "isActive" | "displayOrder">>
   ) => {
     setResources((previousResources) =>
       previousResources.map((resource) =>
@@ -793,25 +761,19 @@ export default function ClinicSettings() {
 
     setCreatingResource(true);
     try {
-      const { data, error } = await supabase.rpc("create_clinic_resource", {
-        p_clinic_id: clinic.id,
-        p_name: normalizedName,
-        p_resource_type: newResource.resource_type,
-        p_capacity: normalizedCapacity,
-        p_notes: newResource.notes.trim() || null,
-        p_created_by: user?.id ?? null,
+      const insertedResource = await coreContainer.clinic.createResource({
+        clinicId: clinic.id,
+        name: normalizedName,
+        resourceType: newResource.resource_type,
+        capacity: normalizedCapacity,
+        notes: newResource.notes.trim() || null,
+        createdBy: user?.id ?? null,
       });
-
-      if (error || !data) {
-        throw error ?? new Error("Resource was not created");
-      }
-
-      const insertedResource = data as ClinicResourceRow;
 
       setResources((previousResources) =>
         [...previousResources, insertedResource].sort((a, b) => {
-          if (a.display_order !== b.display_order) {
-            return a.display_order - b.display_order;
+          if (a.displayOrder !== b.displayOrder) {
+            return a.displayOrder - b.displayOrder;
           }
           return a.name.localeCompare(b.name);
         })
@@ -866,22 +828,14 @@ export default function ClinicSettings() {
 
     setResourceSavingId(resourceId);
     try {
-      const { error } = await supabase
-        .from("clinic_resources")
-        .update({
-          name: normalizedName,
-          resource_type: targetResource.resource_type,
-          capacity: normalizedCapacity,
-          notes: targetResource.notes?.trim() || null,
-          is_active: targetResource.is_active,
-          display_order: targetResource.display_order,
-        })
-        .eq("id", resourceId)
-        .eq("clinic_id", clinic.id);
-
-      if (error) {
-        throw error;
-      }
+      await coreContainer.clinic.updateResource(resourceId, clinic.id, {
+        name: normalizedName,
+        resourceType: targetResource.resourceType,
+        capacity: normalizedCapacity,
+        notes: targetResource.notes?.trim() || null,
+        isActive: targetResource.isActive,
+        displayOrder: targetResource.displayOrder,
+      });
 
       updateResourceLocal(resourceId, {
         name: normalizedName,
@@ -936,15 +890,7 @@ export default function ClinicSettings() {
 
     setResourceSavingId(resourcePendingDeleteId);
     try {
-      const { error } = await supabase
-        .from("clinic_resources")
-        .delete()
-        .eq("id", resourcePendingDeleteId)
-        .eq("clinic_id", clinic.id);
-
-      if (error) {
-        throw error;
-      }
+      await coreContainer.clinic.deleteResource(resourcePendingDeleteId, clinic.id);
 
       setResources((previousResources) => previousResources.filter((resource) => resource.id !== resourcePendingDeleteId));
       setResourcePendingDeleteId(null);
@@ -1978,8 +1924,8 @@ export default function ClinicSettings() {
                           {t("clinicSettings.resources.fields.type", "Type")}
                         </Label>
                         <Select
-                          value={resource.resource_type}
-                          onValueChange={(value) => updateResourceLocal(resource.id, { resource_type: value })}
+                          value={resource.resourceType}
+                          onValueChange={(value) => updateResourceLocal(resource.id, { resourceType: value })}
                         >
                           <SelectTrigger className={selectTriggerClass}>
                             <SelectValue />
@@ -2011,8 +1957,8 @@ export default function ClinicSettings() {
                             {t("clinicSettings.resources.fields.active", "Active")}
                           </span>
                           <Switch
-                            checked={resource.is_active}
-                            onCheckedChange={(checked) => updateResourceLocal(resource.id, { is_active: checked })}
+                            checked={resource.isActive}
+                            onCheckedChange={(checked) => updateResourceLocal(resource.id, { isActive: checked })}
                             className="data-[state=checked]:bg-foreground"
                           />
                         </div>

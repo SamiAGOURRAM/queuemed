@@ -23,7 +23,7 @@ const ROLE_HIERARCHY: Record<UserRole, PermissionLevel[]> = {
   patient: ["public", "authenticated", "patient"],
   staff: ["public", "authenticated", "patient", "staff"],
   clinic_owner: ["public", "authenticated", "patient", "staff", "clinic_owner"],
-  admin: ["public", "authenticated", "patient", "staff", "clinic_owner", "admin"],
+  super_admin: ["public", "authenticated", "patient", "staff", "clinic_owner", "admin"],
 };
 
 /**
@@ -110,7 +110,7 @@ const ROLE_PERMISSIONS: Record<UserRole, string[]> = {
     "analytics:read",
     "settings:manage",
   ],
-  admin: [
+  super_admin: [
     "public",
     "booking:read",
     "booking:create",
@@ -131,6 +131,19 @@ const ROLE_PERMISSIONS: Record<UserRole, string[]> = {
 // ============================================
 // PUBLIC API
 // ============================================
+
+/**
+ * Whether a context holds the platform super-admin role.
+ *
+ * Single source of truth for the "super-admin bypasses scope checks" rule —
+ * every clinic/patient/tool guard routes through this instead of re-comparing
+ * the role literal inline. The literal itself lives only here and in the
+ * ROLE_HIERARCHY/ROLE_PERMISSIONS maps (typed by UserRole, so a stale value
+ * fails to compile).
+ */
+export function isSuperAdmin(context: AuthContext): boolean {
+  return context.role === "super_admin";
+}
 
 /**
  * Get all permissions for a role
@@ -231,11 +244,11 @@ export function assertPermission(context: AuthContext, permission: string): void
  * Check if user can access data for a specific clinic
  */
 export function canAccessClinic(context: AuthContext, clinicId: string): boolean {
-  // Admins can access any clinic
-  if (context.role === "admin") {
+  // Super-admins can access any clinic
+  if (isSuperAdmin(context)) {
     return true;
   }
-  
+
   // Users can only access their own clinic
   if (context.clinicId === clinicId) {
     return true;
@@ -269,11 +282,11 @@ export function canAccessPatientData(
   patientId: string,
   clinicId?: string
 ): boolean {
-  // Admins can access any patient
-  if (context.role === "admin") {
+  // Super-admins can access any patient
+  if (isSuperAdmin(context)) {
     return true;
   }
-  
+
   // Patients can only access their own data
   if (context.role === "patient") {
     return context.patientId === patientId;

@@ -1,8 +1,8 @@
 import { useState, useEffect, useCallback } from "react";
 import { useParams, useNavigate } from "react-router-dom";
-import { supabase } from "@/integrations/supabase/client";
 import { logger } from "@/services/shared/logging/Logger";
 import { clinicService } from "@/services/clinic";
+import { coreContainer } from "@/services/core/coreContainer";
 import { Card } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
@@ -83,13 +83,6 @@ interface Staff {
   };
 }
 
-interface StaffRecord {
-  id: string;
-  role: string;
-  specialization: string | null;
-  user_id: string;
-}
-
 interface ClinicRatingStats {
   averageRating: number;
   totalRatings: number;
@@ -139,47 +132,37 @@ const ClinicDetailView = () => {
         settings: normalizedSettings,
       });
 
-      const { data: ratingData, error: ratingError } = await supabase
-        .from('clinic_rating_stats')
-        .select('average_rating, total_ratings')
-        .eq('clinic_id', clinicId)
-        .maybeSingle();
-
-      if (ratingError) {
-        logger.warn('Unable to fetch clinic rating stats', { clinicId, error: ratingError.message });
-      } else {
+      // Rating stats are non-fatal: a failure here must not block the page.
+      try {
+        const ratingStatsRow = await coreContainer.rating.getClinicRatingStats(clinicId);
         setRatingStats({
-          averageRating: Number(ratingData?.average_rating ?? 0),
-          totalRatings: Number(ratingData?.total_ratings ?? 0),
+          averageRating: Number(ratingStatsRow?.average_rating ?? 0),
+          totalRatings: Number(ratingStatsRow?.total_ratings ?? 0),
+        });
+      } catch (ratingError) {
+        logger.warn('Unable to fetch clinic rating stats', {
+          clinicId,
+          error: ratingError instanceof Error ? ratingError.message : String(ratingError),
         });
       }
 
-      const { data: staffData, error: staffError } = await supabase
-        .from("clinic_staff")
-        .select("*")
-        .eq("clinic_id", clinicId)
-        .eq("is_active", true);
+      const staffMembers = await coreContainer.staff.getStaffByClinic(clinicId);
 
-      if (staffError) throw staffError;
-
-      const staffRows = (staffData as StaffRecord[]) || [];
-
-      if (staffRows.length > 0) {
-        const staffWithProfiles = await Promise.all(
-          staffRows.map(async (member) => {
-            const { data: profile } = await supabase
-              .from("profiles")
-              .select("full_name")
-              .eq("id", member.user_id)
-              .single();
-
-            return {
-              ...member,
-              profiles: profile || { full_name: t('clinic.staffMember') },
-            };
-          })
+      if (staffMembers.length > 0) {
+        // One batched name lookup (was an N+1 of per-staff profile queries).
+        const names = await coreContainer.profile.getDisplayNames(
+          staffMembers.map((member) => member.userId),
         );
-        setStaff(staffWithProfiles as Staff[]);
+
+        setStaff(
+          staffMembers.map((member) => ({
+            id: member.id,
+            role: member.role,
+            specialization: member.specialization ?? null,
+            user_id: member.userId,
+            profiles: { full_name: names.get(member.userId) || t('clinic.staffMember') },
+          })),
+        );
       }
     } catch (error) {
       logger.error("Error fetching clinic details", error instanceof Error ? error : new Error(String(error)), { clinicId });

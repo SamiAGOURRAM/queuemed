@@ -110,10 +110,22 @@ export class BusinessRuleError extends AppError {
  */
 export class ExternalServiceError extends AppError {
   public readonly service: string;
-  
+
   constructor(service: string, message: string) {
     super(`${service} service error: ${message}`, 'EXTERNAL_SERVICE_ERROR', 502);
     this.service = service;
+  }
+}
+
+/**
+ * Rate limit error - too many requests (e.g. OTP request throttling)
+ */
+export class RateLimitError extends AppError {
+  public readonly retryAfter?: number;
+
+  constructor(message: string = 'Too many requests', retryAfter?: number) {
+    super(message, 'RATE_LIMIT_EXCEEDED', 429);
+    this.retryAfter = retryAfter;
   }
 }
 

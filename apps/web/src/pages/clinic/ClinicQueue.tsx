@@ -23,8 +23,7 @@ import { EndDayConfirmationDialog } from "@/components/clinic/EndDayConfirmation
 import { ResourceOccupancyPanel } from "@/components/clinic/ResourceOccupancyPanel";
 import { logger } from "@/services/shared/logging/Logger";
 import { useTranslation } from "react-i18next";
-import { supabase } from "@/integrations/supabase/client";
-import type { Database } from "@/integrations/supabase/types";
+import { coreContainer } from "@/services/core/coreContainer";
 
 interface CurrentStaffProfile {
   id: string;
@@ -39,7 +38,6 @@ interface QueueDoctorOption {
   displayName: string;
 }
 
-type ProfileNameRow = Pick<Database["public"]["Tables"]["profiles"]["Row"], "id" | "full_name">;
 type OwnerQueueSelection = 'clinic' | 'personal' | `doctor:${string}`;
 
 export default function ClinicQueue() {
@@ -168,21 +166,13 @@ export default function ClinicQueue() {
       }
 
       const userIds = [...new Set(selectableDoctors.map((doctor) => doctor.userId))];
-      const { data: profileData, error: profileError } = await supabase
-        .from("profiles")
-        .select("id, full_name")
-        .in("id", userIds);
+      const displayNames = await coreContainer.profile.getDisplayNames(userIds);
 
-      if (profileError) {
-        throw profileError;
-      }
-
-      const profileRows = (profileData as ProfileNameRow[] | null) ?? [];
       const profileNameByUserId = new Map<string, string>();
-      for (const profileRow of profileRows) {
-        const fullName = profileRow.full_name?.trim() ?? "";
-        if (fullName.length > 0) {
-          profileNameByUserId.set(profileRow.id, fullName);
+      for (const [id, fullName] of displayNames) {
+        const trimmed = fullName?.trim() ?? "";
+        if (trimmed.length > 0) {
+          profileNameByUserId.set(id, trimmed);
         }
       }
 

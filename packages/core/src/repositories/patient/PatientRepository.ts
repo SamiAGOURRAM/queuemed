@@ -14,6 +14,7 @@ import {
   ConsentGivenBy,
   type Patient,
   type PatientProfile,
+  type PatientContact,
   type QueueEntry,
   type WalkInPatient,
   type SkipReason,
@@ -45,6 +46,26 @@ export class PatientRepository extends BaseRepository implements IPatientReposit
     }
 
     return this.mapToPatient(data);
+  }
+
+  /**
+   * Resolve the active (non-anonymized) patients record for an app user.
+   */
+  async getActiveByUserId(userId: string): Promise<{ id: string; displayName: string | null } | null> {
+    const { data, error } = await this.client
+      .from('patients')
+      .select('id, display_name')
+      .eq('user_id', userId)
+      .eq('is_anonymized', false)
+      .maybeSingle();
+
+    if (error) {
+      this.logError('Failed to resolve patient by user id', new Error(error.message), { userId });
+      throw error;
+    }
+
+    if (!data) return null;
+    return { id: data.id, displayName: data.display_name };
   }
 
   /**
@@ -128,6 +149,45 @@ export class PatientRepository extends BaseRepository implements IPatientReposit
       noShowCount: 0,
       createdAt: (identity.created_at as string) || nowIso,
       updatedAt: (identity.updated_at as string) || nowIso,
+    };
+  }
+
+  async getContact(patientId: string): Promise<PatientContact> {
+    // Prefer the linked registered profile's contact.
+    const { data: patientRecord, error: patientError } = await this.client
+      .from('patients')
+      .select('user_id')
+      .eq('id', patientId)
+      .maybeSingle();
+
+    if (!patientError && patientRecord?.user_id) {
+      const { data: profile, error: profileError } = await this.client
+        .from('profiles')
+        .select('phone_number, email')
+        .eq('id', patientRecord.user_id)
+        .maybeSingle();
+
+      if (!profileError && profile) {
+        return {
+          phoneNumber: profile.phone_number ?? undefined,
+          email: profile.email ?? undefined,
+        };
+      }
+    }
+
+    // Fallback: decrypted walk-in contact.
+    const { data: decrypted, error: decryptError } = await this.client.rpc('get_patient_decrypted', {
+      p_patient_id: patientId,
+    });
+
+    if (decryptError || !Array.isArray(decrypted) || decrypted.length === 0) {
+      return {};
+    }
+
+    const first = decrypted[0] as { phone_number?: unknown; email?: unknown };
+    return {
+      phoneNumber: typeof first.phone_number === 'string' ? first.phone_number : undefined,
+      email: typeof first.email === 'string' ? first.email : undefined,
     };
   }
 

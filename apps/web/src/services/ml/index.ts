@@ -1,8 +1,7 @@
 /**
- * ML Services Exports
+ * ML Services Exports — thin web facades over @queuemed/core (the SSOT).
  */
 
-export * from './MlApiClient';
 export { WaitTimeEstimationService, waitTimeEstimationService } from './WaitTimeEstimationService';
-export * from './estimators';
-
+export { DisruptionDetector } from './DisruptionDetector';
+export { WaitTimeEstimationOrchestrator, waitTimeEstimationOrchestrator } from './WaitTimeEstimationOrchestrator';

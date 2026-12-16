@@ -70,17 +70,10 @@ export enum WaitlistStatus {
 // re-exported here as `Clinic` for the existing web import path.
 export type { ClinicSummary as Clinic, QueueResource } from '@queuemed/core';
 
-export interface ClinicResourceAvailability {
-  id: string;
-  clinicId: string;
-  name: string;
-  resourceType: string;
-  capacity: number;
-  displayOrder: number;
-  isActive: boolean;
-  notes?: string | null;
-  isOccupied: boolean;
-}
+// ClinicResourceAvailability is SSOT in @queuemed/core (returned by the queue
+// repository's get_available_clinic_resources read) — re-exported here so the
+// existing web import path keeps resolving.
+export type { ClinicResourceAvailability } from '@queuemed/core';
 
 // QueueEntry is the canonical queue model owned by @queuemed/core (SSOT shared
 // with the AI agent). Imported for local use in the DTOs below AND re-exported so
@@ -172,70 +165,6 @@ export interface PublicQueueStatus {
   checkedInAt: string | null;
   updatedAt: string | null;
 }
-
-// ============================================
-// ESTIMATION & CONFIGURATION MODELS
-// ============================================
-
-export type EstimationMode =
-  | 'basic'
-  | 'ml'
-  | 'rule-based'
-  | 'historical-average';
-
-export interface ClinicEstimationConfig {
-  clinicId: string;
-  estimationMode: EstimationMode;
-  averageAppointmentDuration: number;
-  etaBufferMinutes: number;
-  etaRefreshIntervalSec: number;
-  mlEnabled: boolean;
-  mlModelVersion?: string;
-  mlEndpointUrl?: string;
-  
-  // Queue Logic Config (RFC)
-  queueMode?: QueueMode;
-  allowOverflow?: boolean;
-  dailyCapacityLimit?: number;
-  lateArrivalPolicy?: 'priority_walk_in' | 'reschedule_only';
-  
-  // New Config Overrides (Optional - falls back to QueueConfig)
-  lateArrivalThresholdMinutes?: number;
-  appointmentRunOverThresholdMinutes?: number;
-  historicalDataLookbackDays?: number;
-  rawSettings: Record<string, unknown>;
-}
-
-export interface WaitTimePredictionRecord {
-  appointmentId: string;
-  clinicId: string;
-  estimatedMinutes: number;
-  lowerConfidence?: number;
-  upperConfidence?: number;
-  confidenceScore?: number;
-  mode: EstimationMode;
-  modelVersion?: string;
-  featureHash?: string;
-  features?: Record<string, unknown>;
-}
-
-export interface WaitTimeFeatureSnapshot {
-  clinicId: string;
-  hashedAppointmentId: string;
-  hashedPatientId?: string;
-  featureSchemaVersion: string;
-  features: Record<string, unknown>;
-  labelWaitTime?: number;
-  labelServiceDuration?: number;
-  dataWindowStart?: Date;
-  dataWindowEnd?: Date;
-  biasFlag?: boolean;
-  driftScore?: number;
-  processingPurpose?: string;
-  createdAt?: Date;
-}
-
-export type WaitTimeFeatureSnapshotInput = Omit<WaitTimeFeatureSnapshot, 'createdAt'>;
 
 // ============================================
 // VALUE OBJECTS
@@ -404,22 +333,3 @@ export enum DisruptionType {
   APPOINTMENT_RUNNING_OVER = 'appointment_running_over',
 }
 
-export interface EstimationContext {
-  appointment: QueueEntry;
-  queueState: QueueState;
-  staffInfo?: {
-    activeStaffCount: number;
-    staffUtilization?: number;
-    averageConsultationDuration?: number;
-  };
-  historicalData?: {
-    averageWaitTime: number;
-    averageWaitTimeForType?: number;
-    averageWaitTimeForTimeSlot?: number;
-  };
-  clinicConfig?: {
-    bufferTime?: number;
-    averageAppointmentDuration?: number;
-    operatingMode?: EstimationMode;
-  };
-}

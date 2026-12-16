@@ -1,6 +1,6 @@
 import { useState, useEffect } from "react";
 import { useNavigate, useSearchParams } from "react-router-dom";
-import { supabase } from "@/integrations/supabase/client";
+import { coreContainer } from "@/services/core/coreContainer";
 import { useAuth } from "@/hooks/useAuth";
 import { Card } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
@@ -62,13 +62,12 @@ const ClinicDirectory = () => {
   const { data: allClinicsMetadata = [] } = useQuery({
     queryKey: ['clinics-metadata'],
     queryFn: async () => {
-      const { data, error } = await supabase
-        .from('clinics')
-        .select('id, city, specialty')
-        .eq('is_active', true);
-
-      if (error) throw error;
-      return data || [];
+      const clinics = await coreContainer.clinic.searchClinics({ activeOnly: true });
+      return clinics.map((clinic) => ({
+        id: clinic.id,
+        city: clinic.city ?? null,
+        specialty: clinic.specialty ?? null,
+      }));
     },
     staleTime: 10 * 60 * 1000,
   });

@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import { AlertTriangle, Plus, ShieldAlert, X } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
-import { supabase } from '@/integrations/supabase/client';
+import { coreContainer } from '@/services/core/coreContainer';
 import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
 import { Input } from '@/components/ui/input';
@@ -71,22 +71,17 @@ export function PatientAllergySection({ userId }: PatientAllergySectionProps) {
     const load = async () => {
       setLoading(true);
       try {
-        const { data: patientRow, error } = await supabase
-          .from('patients')
-          .select('id')
-          .eq('user_id', userId)
-          .eq('is_anonymized', false)
-          .maybeSingle();
+        const activePatient = await coreContainer.patient.getActivePatientByUser(userId);
 
-        if (error || !patientRow) {
+        if (!activePatient) {
           if (!cancelled) setAllergies([]);
           return;
         }
 
         if (cancelled) return;
-        setPatientRowId(patientRow.id);
+        setPatientRowId(activePatient.id);
 
-        const items = await patientAllergyService.listActive(patientRow.id);
+        const items = await patientAllergyService.listActive(activePatient.id);
         if (cancelled) return;
         setAllergies(
           [...items].sort((a, b) => SEVERITY_ORDER[a.severity] - SEVERITY_ORDER[b.severity])

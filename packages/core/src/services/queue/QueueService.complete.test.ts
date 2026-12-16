@@ -78,7 +78,7 @@ describe('QueueService.completeAppointment', () => {
     // checkedInAt 09:05 vs scheduled 09:00 → 5 min wait.
     expect(repo.recordActualWaitTime).toHaveBeenCalledWith('apt-1', expect.objectContaining({ actualWaitTime: 5 }));
     expect(publish).toHaveBeenCalledWith(
-      expect.objectContaining({ eventType: 'queue.appointment_status_changed' })
+      expect.objectContaining({ eventType: 'queue.appointment.status_changed' })
     );
   });
 

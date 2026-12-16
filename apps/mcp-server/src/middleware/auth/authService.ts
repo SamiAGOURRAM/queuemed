@@ -44,48 +44,8 @@ export async function createAuthContextFromMeta(
   return getAdapter().createAuthContextFromMeta(meta);
 }
 
-/**
- * Verify that the user has access to a specific clinic
- */
-export function verifyClinicAccess(
-  context: AuthContext,
-  clinicId: string
-): boolean {
-  // Admins have access to all clinics
-  if (context.role === "admin") {
-    return true;
-  }
-
-  // Staff/owners must belong to the clinic
-  if (context.clinicId && context.clinicId === clinicId) {
-    return true;
-  }
-
-  return false;
-}
-
-/**
- * Verify that the user has access to a specific patient's data
- */
-export function verifyPatientAccess(
-  context: AuthContext,
-  patientId: string
-): boolean {
-  // Admins have access to all patients
-  if (context.role === "admin") {
-    return true;
-  }
-
-  // Staff/owners can access patients in their clinic
-  // (This would need additional check against appointment data)
-  if (context.role === "staff" || context.role === "clinic_owner") {
-    return true; // Simplified - in production, verify clinic association
-  }
-
-  // Patients can only access their own data
-  if (context.patientId === patientId) {
-    return true;
-  }
-
-  return false;
-}
+// NOTE: clinic/patient access policy lives in ONE place — roleGuard's
+// `canAccessClinic` / `canAccessPatientData` (+ their `assert*` variants).
+// The former `verifyClinicAccess` / `verifyPatientAccess` here were unused
+// duplicates (the latter with weaker, divergent semantics) and were removed to
+// keep a single source of truth for authorization decisions.

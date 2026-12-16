@@ -1,119 +1,37 @@
-import { supabase } from '@/integrations/supabase/client';
-import { Logger } from '@/services/shared/logging/Logger';
-import type { Tables } from '@/integrations/supabase/types';
+/**
+ * Favorite Service — thin web facade over @queuemed/core.
+ *
+ * All favorite domain logic + data access live in `@queuemed/core`
+ * (`FavoriteService` + `IFavoriteRepository`), the SSOT shared with any other
+ * consumer. This class only delegates so existing UI imports keep working.
+ */
+import { coreContainer } from '../core/coreContainer';
 
-type PatientFavorite = Tables<'patient_favorites'>;
+const coreFavorite = coreContainer.favorite;
 
 export class FavoriteService {
-  private logger: Logger;
-
-  constructor() {
-    this.logger = new Logger();
-    this.logger.setContext({ service: 'FavoriteService' });
+  isFavorited(clinicId: string, userId: string): Promise<boolean> {
+    return coreFavorite.isFavorited(clinicId, userId);
   }
 
-  async isFavorited(clinicId: string, userId: string): Promise<boolean> {
-    try {
-      const { data, error } = await supabase
-        .from('patient_favorites')
-        .select('id')
-        .eq('clinic_id', clinicId)
-        .eq('patient_id', userId)
-        .maybeSingle();
-
-      if (error) throw error;
-      return !!data;
-    } catch (error) {
-      this.logger.error('Failed to check if favorited', error as Error, { clinicId, userId });
-      return false;
-    }
+  getUserFavorites(userId: string): Promise<string[]> {
+    return coreFavorite.getUserFavorites(userId);
   }
 
-  async getUserFavorites(userId: string): Promise<string[]> {
-    try {
-      const { data, error } = await supabase
-        .from('patient_favorites')
-        .select('clinic_id')
-        .eq('patient_id', userId)
-        .order('created_at', { ascending: false });
-
-      if (error) throw error;
-      return data?.map(f => f.clinic_id) || [];
-    } catch (error) {
-      this.logger.error('Failed to get user favorites', error as Error, { userId });
-      throw error;
-    }
+  toggleFavorite(clinicId: string, userId: string): Promise<boolean> {
+    return coreFavorite.toggleFavorite(clinicId, userId);
   }
 
-  async toggleFavorite(clinicId: string, userId: string): Promise<boolean> {
-    try {
-      const isFav = await this.isFavorited(clinicId, userId);
-
-      if (isFav) {
-        await this.removeFavorite(clinicId, userId);
-        return false;
-      } else {
-        await this.addFavorite(clinicId, userId);
-        return true;
-      }
-    } catch (error) {
-      this.logger.error('Failed to toggle favorite', error as Error, { clinicId, userId });
-      throw error;
-    }
+  addFavorite(clinicId: string, userId: string): Promise<void> {
+    return coreFavorite.addFavorite(clinicId, userId);
   }
 
-  async addFavorite(clinicId: string, userId: string): Promise<PatientFavorite> {
-    try {
-      const { data, error } = await supabase
-        .from('patient_favorites')
-        .insert({
-          clinic_id: clinicId,
-          patient_id: userId,
-        })
-        .select()
-        .single();
-
-      if (error) throw error;
-
-      this.logger.info('Favorite added', { clinicId, userId });
-      return data;
-    } catch (error) {
-      this.logger.error('Failed to add favorite', error as Error, { clinicId, userId });
-      throw error;
-    }
+  removeFavorite(clinicId: string, userId: string): Promise<void> {
+    return coreFavorite.removeFavorite(clinicId, userId);
   }
 
-  async removeFavorite(clinicId: string, userId: string): Promise<void> {
-    try {
-      const { error } = await supabase
-        .from('patient_favorites')
-        .delete()
-        .eq('clinic_id', clinicId)
-        .eq('patient_id', userId);
-
-      if (error) throw error;
-
-      this.logger.info('Favorite removed', { clinicId, userId });
-    } catch (error) {
-      this.logger.error('Failed to remove favorite', error as Error, { clinicId, userId });
-      throw error;
-    }
-  }
-
-  async getClinicFavoriteCount(clinicId: string): Promise<number> {
-    try {
-      const { data, error } = await supabase
-        .from('clinic_favorite_stats')
-        .select('total_favorites')
-        .eq('clinic_id', clinicId)
-        .maybeSingle();
-
-      if (error) throw error;
-      return data?.total_favorites || 0;
-    } catch (error) {
-      this.logger.error('Failed to get favorite count', error as Error, { clinicId });
-      return 0;
-    }
+  getClinicFavoriteCount(clinicId: string): Promise<number> {
+    return coreFavorite.getClinicFavoriteCount(clinicId);
   }
 }
 

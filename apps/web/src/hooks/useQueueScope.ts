@@ -31,6 +31,7 @@ interface UseQueueScopeResult {
   allowedStaffIds?: string[];
 }
 
+
 export function useQueueScope({
   clinicId,
   staffId,

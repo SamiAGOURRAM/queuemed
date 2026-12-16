@@ -13,19 +13,13 @@ import {
 import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
 import { Textarea } from "@/components/ui/textarea";
-import { supabase } from "@/integrations/supabase/client";
+import { coreContainer } from "@/services/core/coreContainer";
+import type { DayClosurePreview, DayClosureReport } from "@queuemed/core";
 import { toast } from "@/hooks/use-toast";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Label } from "@/components/ui/label";
 import { logger } from "@/services/shared/logging/Logger";
 import { cn } from "@/lib/utils";
-
-interface EndDaySummaryResult {
-  summary?: {
-    markedNoShow?: number;
-    markedCompleted?: number;
-  };
-}
 
 interface EndDayConfirmationDialogProps {
   open: boolean;
@@ -42,37 +36,7 @@ interface EndDayConfirmationDialogProps {
   };
 }
 
-interface ClosurePreview {
-  totalAppointments: number;
-  waiting: number;
-  inProgress: number;
-  absent: number;
-  completed: number;
-  alreadyNoShow: number;
-  willMarkNoShow: number;
-  willMarkCompleted: number;
-}
-
-interface ClosureHistoryReport {
-  id: string;
-  clinicId: string;
-  staffId: string;
-  staffName: string | null;
-  closureDate: string;
-  closedAt: string;
-  reason: string | null;
-  notes: string | null;
-  summary: {
-    totalAppointments: number;
-    waiting: number;
-    inProgress: number;
-    absent: number;
-    completed: number;
-    alreadyNoShow: number;
-    markedNoShow: number;
-    markedCompleted: number;
-  };
-}
+// DayClosurePreview / DayClosureReport are SSOT in @queuemed/core.
 
 function formatClosureDate(value: string): string {
   const parsed = new Date(`${value}T00:00:00`);
@@ -110,30 +74,19 @@ export function EndDayConfirmationDialog({
 }: EndDayConfirmationDialogProps) {
   const [step, setStep] = useState<'preview' | 'confirm'>('preview');
   const [loading, setLoading] = useState(false);
-  const [preview, setPreview] = useState<ClosurePreview | null>(null);
+  const [preview, setPreview] = useState<DayClosurePreview | null>(null);
   const [reason, setReason] = useState("");
   const [notes, setNotes] = useState("");
   const [understood, setUnderstood] = useState(false);
   const [historyLoading, setHistoryLoading] = useState(false);
-  const [historyReports, setHistoryReports] = useState<ClosureHistoryReport[]>([]);
+  const [historyReports, setHistoryReports] = useState<DayClosureReport[]>([]);
   const [expandedReportId, setExpandedReportId] = useState<string | null>(null);
-  const rpcClient = supabase as unknown as {
-    rpc: (fn: string, args: Record<string, unknown>) => Promise<{ data: unknown; error: Error | null }>;
-  };
 
   const loadClosureHistory = async () => {
     setHistoryLoading(true);
     try {
-      const { data, error } = await rpcClient.rpc('get_day_closure_history', {
-        p_clinic_id: clinicId,
-        p_staff_id: null,
-        p_limit: 8,
-        p_offset: 0,
-      });
-
-      if (error) throw error;
-
-      setHistoryReports(Array.isArray(data) ? (data as ClosureHistoryReport[]) : []);
+      const data = await coreContainer.dayClosure.getHistory(clinicId, null, 8, 0);
+      setHistoryReports(data);
     } catch (error) {
       logger.warn('Failed to load day closure history', {
         clinicId,
@@ -157,16 +110,10 @@ export function EndDayConfirmationDialog({
       setExpandedReportId(null);
       setHistoryReports([]);
       
-      // Fetch preview from RPC
+      // Fetch preview from core (defaults to today's closure date)
       try {
-        const { data, error } = await rpcClient.rpc('get_day_closure_preview', {
-          p_staff_id: staffId,
-          p_clinic_id: clinicId,
-          p_closure_date: new Date().toISOString().split('T')[0],
-        });
-
-        if (error) throw error;
-        setPreview((data as unknown as ClosurePreview) ?? null);
+        const data = await coreContainer.dayClosure.getPreview(staffId, clinicId);
+        setPreview(data);
         void loadClosureHistory();
       } catch (error) {
         logger.error('Failed to load preview', error instanceof Error ? error : new Error(String(error)), { clinicId, staffId });
@@ -194,18 +141,15 @@ export function EndDayConfirmationDialog({
 
     setLoading(true);
     try {
-      const { data, error } = await rpcClient.rpc('end_day_for_staff', {
-        p_staff_id: staffId,
-        p_clinic_id: clinicId,
-        p_closure_date: new Date().toISOString().split('T')[0],
-        p_performed_by: userId,
-        p_reason: reason || 'End of day closure',
-        p_notes: notes || null,
+      const result = await coreContainer.dayClosure.endDay({
+        staffId,
+        clinicId,
+        closureDate: new Date().toISOString().split('T')[0],
+        performedBy: userId,
+        reason: reason || 'End of day closure',
+        notes: notes || undefined,
       });
 
-      if (error) throw error;
-
-      const result = (data as (EndDaySummaryResult & { reportId?: string }) | null) ?? {};
       toast({
         title: "✅ Day Closed Successfully",
         description: `${result?.summary?.markedNoShow || 0} marked no-show, ${result?.summary?.markedCompleted || 0} completed${result?.reportId ? '. Report saved.' : ''}`,

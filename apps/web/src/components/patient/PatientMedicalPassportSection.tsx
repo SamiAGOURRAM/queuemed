@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from 'react';
 import { ClipboardList, Loader2, Pill, Plus, RefreshCw } from 'lucide-react';
-import { supabase } from '@/integrations/supabase/client';
+import { coreContainer } from '@/services/core/coreContainer';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -91,14 +91,9 @@ export function PatientMedicalPassportSection({ userId }: PatientMedicalPassport
     const bootstrap = async () => {
       setLoading(true);
       try {
-        const { data, error } = await supabase
-          .from('patients')
-          .select('id')
-          .eq('user_id', userId)
-          .eq('is_anonymized', false)
-          .maybeSingle();
+        const activePatient = await coreContainer.patient.getActivePatientByUser(userId);
 
-        if (error || !data) {
+        if (!activePatient) {
           if (!cancelled) {
             setPatientRowId(null);
             setPassport(null);
@@ -107,7 +102,7 @@ export function PatientMedicalPassportSection({ userId }: PatientMedicalPassport
         }
 
         if (cancelled) return;
-        setPatientRowId(data.id);
+        setPatientRowId(activePatient.id);
       } finally {
         if (!cancelled) {
           setLoading(false);

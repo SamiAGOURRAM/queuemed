@@ -8,25 +8,9 @@ import { Badge } from "@/components/ui/badge";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { useToast } from "@/hooks/use-toast";
 import { useAuth } from "@/hooks/useAuth";
-import { supabase } from "@/integrations/supabase/client";
+import { coreContainer } from "@/services/core/coreContainer";
+import type { SuperAdminUser, SuperAdminCandidate } from "@queuemed/core";
 import { logger } from "@/services/shared/logging/Logger";
-
-interface SuperAdminUserRow {
-  user_id: string;
-  full_name: string | null;
-  email: string | null;
-  first_granted_at: string | null;
-  has_global_role: boolean | null;
-  clinic_scoped_role_count: number | null;
-}
-
-interface SuperAdminCandidateRow {
-  user_id: string;
-  full_name: string | null;
-  email: string | null;
-  phone_number: string | null;
-  is_super_admin: boolean | null;
-}
 
 function formatDateTime(value: string | null): string {
   if (!value) {
@@ -61,8 +45,8 @@ export default function SuperAdminConsole() {
   const { toast } = useToast();
   const { user, signOut } = useAuth();
 
-  const [admins, setAdmins] = useState<SuperAdminUserRow[]>([]);
-  const [candidates, setCandidates] = useState<SuperAdminCandidateRow[]>([]);
+  const [admins, setAdmins] = useState<SuperAdminUser[]>([]);
+  const [candidates, setCandidates] = useState<SuperAdminCandidate[]>([]);
 
   const [queryDraft, setQueryDraft] = useState("");
   const [activeQuery, setActiveQuery] = useState("");
@@ -77,13 +61,8 @@ export default function SuperAdminConsole() {
     setLoadingAdmins(true);
 
     try {
-      const { data, error } = await supabase.rpc("list_super_admin_users");
-
-      if (error) {
-        throw error;
-      }
-
-      setAdmins(Array.isArray(data) ? (data as SuperAdminUserRow[]) : []);
+      const data = await coreContainer.admin.listSuperAdmins();
+      setAdmins(data);
     } catch (error) {
       logger.error(
         "Failed to load super admin users",
@@ -106,17 +85,8 @@ export default function SuperAdminConsole() {
       setLoadingCandidates(true);
 
       try {
-        const normalized = query.trim();
-        const { data, error } = await supabase.rpc("search_super_admin_candidates", {
-          p_query: normalized.length > 0 ? normalized : null,
-          p_limit: 40,
-        });
-
-        if (error) {
-          throw error;
-        }
-
-        setCandidates(Array.isArray(data) ? (data as SuperAdminCandidateRow[]) : []);
+        const data = await coreContainer.admin.searchSuperAdminCandidates(query);
+        setCandidates(data);
       } catch (error) {
         logger.error(
           "Failed to search super admin candidates",
@@ -155,13 +125,7 @@ export default function SuperAdminConsole() {
     setActionUserId(targetUserId);
 
     try {
-      const { error } = await supabase.rpc("grant_super_admin_role", {
-        p_target_user_id: targetUserId,
-      });
-
-      if (error) {
-        throw error;
-      }
+      await coreContainer.admin.grantSuperAdmin(targetUserId);
 
       toast({
         title: "Super admin granted",
@@ -189,13 +153,7 @@ export default function SuperAdminConsole() {
     setActionUserId(targetUserId);
 
     try {
-      const { error } = await supabase.rpc("revoke_super_admin_role", {
-        p_target_user_id: targetUserId,
-      });
-
-      if (error) {
-        throw error;
-      }
+      await coreContainer.admin.revokeSuperAdmin(targetUserId);
 
       toast({
         title: "Super admin revoked",
@@ -221,7 +179,7 @@ export default function SuperAdminConsole() {
 
   const superAdminIds = useMemo(() => {
     return new Set(
-      admins.map((admin) => admin.user_id)
+      admins.map((admin) => admin.userId)
     );
   }, [admins]);
 
@@ -280,31 +238,31 @@ export default function SuperAdminConsole() {
                   </TableHeader>
                   <TableBody>
                     {admins.map((admin) => {
-                      const isCurrentUser = user?.id === admin.user_id;
-                      const disableRevoke = actionUserId === admin.user_id || (isCurrentUser && adminCount <= 1);
-                      const scopeLabel = admin.has_global_role
+                      const isCurrentUser = user?.id === admin.userId;
+                      const disableRevoke = actionUserId === admin.userId || (isCurrentUser && adminCount <= 1);
+                      const scopeLabel = admin.hasGlobalRole
                         ? "Global"
-                        : admin.clinic_scoped_role_count && admin.clinic_scoped_role_count > 0
-                          ? `Clinic-scoped (${admin.clinic_scoped_role_count})`
+                        : admin.clinicScopedRoleCount && admin.clinicScopedRoleCount > 0
+                          ? `Clinic-scoped (${admin.clinicScopedRoleCount})`
                           : "Unknown";
 
                       return (
-                        <TableRow key={admin.user_id}>
+                        <TableRow key={admin.userId}>
                           <TableCell>
                             <div className="space-y-0.5">
                               <p className="text-sm font-medium text-foreground">
-                                {displayName(admin.full_name, admin.email, admin.user_id)}
+                                {displayName(admin.fullName, admin.email, admin.userId)}
                               </p>
                               <p className="text-xs text-muted-foreground">
-                                {admin.email || admin.user_id}
+                                {admin.email || admin.userId}
                               </p>
                             </div>
                           </TableCell>
                           <TableCell className="text-sm text-muted-foreground">
-                            {formatDateTime(admin.first_granted_at)}
+                            {formatDateTime(admin.firstGrantedAt)}
                           </TableCell>
                           <TableCell>
-                            <Badge variant={admin.has_global_role ? "default" : "secondary"}>
+                            <Badge variant={admin.hasGlobalRole ? "default" : "secondary"}>
                               {scopeLabel}
                             </Badge>
                           </TableCell>
@@ -313,7 +271,7 @@ export default function SuperAdminConsole() {
                               variant="outline"
                               size="sm"
                               disabled={disableRevoke}
-                              onClick={() => handleRevoke(admin.user_id)}
+                              onClick={() => handleRevoke(admin.userId)}
                             >
                               <UserMinus className="w-4 h-4 mr-1.5" />
                               Revoke
@@ -365,18 +323,18 @@ export default function SuperAdminConsole() {
                   </TableHeader>
                   <TableBody>
                     {candidates.map((candidate) => {
-                      const candidateIsSuperAdmin = candidate.is_super_admin || superAdminIds.has(candidate.user_id);
-                      const isUpdating = actionUserId === candidate.user_id;
+                      const candidateIsSuperAdmin = candidate.isSuperAdmin || superAdminIds.has(candidate.userId);
+                      const isUpdating = actionUserId === candidate.userId;
 
                       return (
-                        <TableRow key={candidate.user_id}>
+                        <TableRow key={candidate.userId}>
                           <TableCell>
                             <div className="space-y-0.5">
                               <p className="text-sm font-medium text-foreground">
-                                {displayName(candidate.full_name, candidate.email, candidate.user_id)}
+                                {displayName(candidate.fullName, candidate.email, candidate.userId)}
                               </p>
                               <p className="text-xs text-muted-foreground">
-                                {candidate.email || candidate.phone_number || candidate.user_id}
+                                {candidate.email || candidate.phoneNumber || candidate.userId}
                               </p>
                             </div>
                           </TableCell>
@@ -391,7 +349,7 @@ export default function SuperAdminConsole() {
                                 variant="outline"
                                 size="sm"
                                 disabled={isUpdating}
-                                onClick={() => handleRevoke(candidate.user_id)}
+                                onClick={() => handleRevoke(candidate.userId)}
                               >
                                 <UserMinus className="w-4 h-4 mr-1.5" />
                                 Revoke
@@ -401,7 +359,7 @@ export default function SuperAdminConsole() {
                                 variant="default"
                                 size="sm"
                                 disabled={isUpdating}
-                                onClick={() => handleGrant(candidate.user_id)}
+                                onClick={() => handleGrant(candidate.userId)}
                               >
                                 <UserPlus className="w-4 h-4 mr-1.5" />
                                 Grant

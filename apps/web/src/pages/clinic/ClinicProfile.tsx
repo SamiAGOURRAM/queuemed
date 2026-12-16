@@ -1,7 +1,8 @@
 import { useEffect, useState, useCallback } from "react";
 import { useNavigate } from "react-router-dom";
 import { useAuth } from "@/hooks/useAuth";
-import { supabase } from "@/integrations/supabase/client";
+import { coreContainer } from "@/services/core/coreContainer";
+import type { Clinic } from "@queuemed/core";
 import { patientService } from "@/services/patient";
 import { staffService } from "@/services/staff";
 import { Button } from "@/components/ui/button";
@@ -11,7 +12,6 @@ import { Label } from "@/components/ui/label";
 import { Badge } from "@/components/ui/badge";
 import { CheckCircle2, Save, User, Shield } from "lucide-react";
 import { toast } from "@/hooks/use-toast";
-import type { Database } from "@/integrations/supabase/types";
 import {
   getPermissionEntries,
   getRoleLabel,
@@ -20,8 +20,6 @@ import {
   parseClinicRoleDefinitions,
 } from "@/lib/clinicRolePermissions";
 
-type ClinicRow = Database["public"]["Tables"]["clinics"]["Row"];
-type ClinicStaffRow = Database["public"]["Tables"]["clinic_staff"]["Row"];
 
 function formatJoinedDate(raw: string | null): string {
   if (!raw) return "Not available";
@@ -34,7 +32,7 @@ function formatJoinedDate(raw: string | null): string {
   });
 }
 
-function readClinicSettings(settings: ClinicRow["settings"]): Record<string, unknown> {
+function readClinicSettings(settings: unknown): Record<string, unknown> {
   if (!settings || typeof settings !== "object" || Array.isArray(settings)) {
     return {};
   }
@@ -59,66 +57,59 @@ export default function ClinicProfile() {
   const fetchProfile = useCallback(async () => {
     if (!user?.id) return;
 
-    const [{ data: profileData, error: profileError }, { data: staffData }, { data: ownerClinicData }] = await Promise.all([
-      supabase.from("profiles").select("*").eq("id", user.id).single(),
-      supabase.from("clinic_staff").select("*").eq("user_id", user.id).maybeSingle(),
-      supabase.from("clinics").select("*").eq("owner_id", user.id).maybeSingle(),
-    ]);
+    try {
+      // `profiles` is the shared user-identity table; getPatientProfile reads it
+      // by id (consistent with how this page already saves via patientService).
+      const [accountProfile, activeStaff, ownerClinics] = await Promise.all([
+        patientService.getPatientProfile(user.id),
+        staffService.getStaffByUser(user.id),
+        coreContainer.clinic.getClinicsByOwner(user.id),
+      ]);
 
-    if (profileError || !profileData) {
+      let clinicData: Clinic | null = ownerClinics[0] ?? null;
+      if (!clinicData && activeStaff?.clinicId) {
+        try {
+          clinicData = await coreContainer.clinic.getClinic(activeStaff.clinicId);
+        } catch {
+          clinicData = null;
+        }
+      }
+
+      const clinicSettings = readClinicSettings(clinicData?.settings ?? null);
+      const roleDefinitions = parseClinicRoleDefinitions(clinicSettings);
+      // No silent default: an unresolved member role fails closed (deny) via
+      // getRolePermissions rather than being assumed "staff".
+      const roleKey = isClinicOwner
+        ? "clinic_owner"
+        : normalizeRoleKey(activeStaff?.role ?? "");
+
+      const resolvedPermissions = getRolePermissions(roleKey, roleDefinitions, isClinicOwner);
+      const permissionEntries = getPermissionEntries(resolvedPermissions);
+
+      let membershipCreatedAt: string | null = activeStaff?.createdAt
+        ? new Date(activeStaff.createdAt).toISOString()
+        : null;
+      if (!membershipCreatedAt && clinicData?.id) {
+        membershipCreatedAt = await coreContainer.clinic.getMembershipJoinedAt(user.id, clinicData.id);
+      }
+
+      setClinicName(clinicData?.name || "Your Clinic");
+      setRoleLabel(getRoleLabel(roleKey, roleDefinitions));
+      setJoinedAt(membershipCreatedAt || new Date(accountProfile.createdAt).toISOString());
+      setPermissions(permissionEntries);
+
+      setFullName(accountProfile.fullName || "");
+      setEmail(accountProfile.email || "");
+      setPhone(accountProfile.phoneNumber || "");
+      setSpecialization(activeStaff?.specialization || "");
+      setLicenseNumber(activeStaff?.licenseNumber || "");
+    } catch {
       toast({
         title: "Error",
         description: "Failed to load profile",
         variant: "destructive",
       });
-      return;
     }
-
-    let clinicData = ownerClinicData as ClinicRow | null;
-    const activeStaff = (staffData || null) as ClinicStaffRow | null;
-
-    if (!clinicData && activeStaff?.clinic_id) {
-      const { data } = await supabase
-        .from("clinics")
-        .select("*")
-        .eq("id", activeStaff.clinic_id)
-        .maybeSingle();
-      clinicData = (data || null) as ClinicRow | null;
-    }
-
-    const clinicSettings = readClinicSettings(clinicData?.settings || null);
-    const roleDefinitions = parseClinicRoleDefinitions(clinicSettings);
-    const roleKey = isClinicOwner
-      ? "clinic_owner"
-      : normalizeRoleKey(activeStaff?.role || "staff");
-
-    const resolvedPermissions = getRolePermissions(roleKey, roleDefinitions, isClinicOwner);
-    const permissionEntries = getPermissionEntries(resolvedPermissions);
-
-    let membershipCreatedAt: string | null = activeStaff?.created_at || null;
-
-    if (!membershipCreatedAt && clinicData?.id) {
-      const { data: membership } = await supabase
-        .from("user_roles")
-        .select("created_at")
-        .eq("user_id", user.id)
-        .eq("clinic_id", clinicData.id)
-        .order("created_at", { ascending: true })
-        .limit(1)
-        .maybeSingle();
-      membershipCreatedAt = membership?.created_at || null;
-    }
-
-    setClinicName(clinicData?.name || "Your Clinic");
-    setRoleLabel(getRoleLabel(roleKey, roleDefinitions));
-    setJoinedAt(membershipCreatedAt || profileData.created_at);
-    setPermissions(permissionEntries);
-
-    setFullName(profileData.full_name || "");
-    setEmail(profileData.email || "");
-    setPhone(profileData.phone_number || "");
-    setSpecialization(activeStaff?.specialization || "");
-    setLicenseNumber(activeStaff?.license_number || "");
   }, [isClinicOwner, user]);
 
   useEffect(() => {

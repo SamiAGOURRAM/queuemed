@@ -8,6 +8,7 @@ import {
   type ActiveShare,
 } from '@/services/medical-records';
 import { logger } from '@/services/shared/logging/Logger';
+import { coreContainer } from '@/services/core/coreContainer';
 
 const AUDIT_PAGE_SIZE = 10;
 
@@ -101,22 +102,15 @@ export function useMySharedRecords(patientUserId?: string) {
     }
 
     const resolvePatientId = async () => {
-      const { data, error: patientError } = await supabase
-        .from('patients')
-        .select('id')
-        .eq('user_id', patientUserId)
-        .eq('is_anonymized', false)
-        .maybeSingle();
-
-      if (patientError) {
+      try {
+        const activePatient = await coreContainer.patient.getActivePatientByUser(patientUserId);
+        setPatientId(activePatient?.id ?? null);
+      } catch (patientError) {
         logger.error('Failed to resolve patient ID for shared records realtime', patientError as Error, {
           patientUserId,
         });
         setPatientId(null);
-        return;
       }
-
-      setPatientId(data?.id ?? null);
     };
 
     void resolvePatientId();

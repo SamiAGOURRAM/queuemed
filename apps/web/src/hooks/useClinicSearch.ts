@@ -1,5 +1,6 @@
 import { useQuery } from '@tanstack/react-query';
-import { supabase } from '@/integrations/supabase/client';
+import { coreContainer } from '@/services/core/coreContainer';
+import type { Clinic } from '@queuemed/core';
 import { useDebounce } from '@/hooks/useDebounce';
 
 type WorkingHoursEntry = {
@@ -10,24 +11,6 @@ type WorkingHoursEntry = {
 
 type ClinicSettings = {
   working_hours?: Record<string, WorkingHoursEntry>;
-};
-
-type ClinicRow = {
-  id: string;
-  name: string;
-  name_ar: string | null;
-  specialty: string;
-  city: string;
-  address: string;
-  phone: string;
-  logo_url: string | null;
-  settings: ClinicSettings | null;
-};
-
-type ClinicRatingStatsRow = {
-  clinic_id: string | null;
-  average_rating: number | null;
-  total_ratings: number | null;
 };
 
 type ClinicRatingStats = {
@@ -69,24 +52,30 @@ function isOpenNow(settings: ClinicSettings | null): boolean {
   return nowMinutes >= open || nowMinutes <= close;
 }
 
-function mapClinicRowToSearchResult(row: ClinicRow, ratingStats?: ClinicRatingStats): ClinicSearchResult {
+function mapClinicToSearchResult(clinic: Clinic, ratingStats?: ClinicRatingStats): ClinicSearchResult {
   const averageRating = ratingStats?.averageRating ?? 0;
   const totalRatings = ratingStats?.totalRatings ?? 0;
 
+  // Core `Clinic` is camelCase and provider-agnostic; this view keeps the
+  // snake_case presentation DTO the discovery UI renders. `settings` is shaped
+  // for display (working-hours formatting) — cast at this view boundary.
+  const settings = (clinic.settings ?? null) as ClinicSearchResult['settings'];
+  const hoursSettings = (clinic.settings ?? null) as ClinicSettings | null;
+
   return {
-    id: row.id,
-    name: row.name,
-    name_ar: row.name_ar,
-    specialty: row.specialty,
-    city: row.city,
-    address: row.address,
-    phone: row.phone,
-    logo_url: row.logo_url,
-    settings: row.settings,
+    id: clinic.id,
+    name: clinic.name,
+    name_ar: clinic.nameAr ?? null,
+    specialty: clinic.specialty ?? '',
+    city: clinic.city ?? '',
+    address: clinic.address ?? '',
+    phone: clinic.phoneNumber ?? '',
+    logo_url: clinic.logoUrl ?? null,
+    settings,
     average_rating: averageRating,
     total_ratings: totalRatings,
-    is_open_now: isOpenNow(row.settings),
-    today_hours: buildTodayHours(row.settings),
+    is_open_now: isOpenNow(hoursSettings),
+    today_hours: buildTodayHours(hoursSettings),
   };
 }
 
@@ -153,8 +142,9 @@ export interface ClinicSearchResult {
  * - Debounces search input (300ms)
  * - Caches results (5 min)
  * - Keeps previous data while loading (better UX)
- * - Uses clinics table directly (stale search_clinics RPC removed)
- * 
+ * - Data access via @queuemed/core (ClinicService + RatingService); this hook
+ *   only orchestrates and presents (merge/filter/sort + open-now formatting)
+ *
  * @param filters - Search filters (city, specialty, rating, sort, etc.)
  * @returns React Query result with clinic data
  */
@@ -170,42 +160,27 @@ export function useClinicSearch(filters: ClinicSearchFilters) {
   return useQuery({
     queryKey: ['clinic-search', debouncedFilters],
     queryFn: async () => {
-      let query = supabase
-        .from('clinics')
-        .select('id, name, name_ar, specialty, city, address, phone, logo_url, settings')
-        .eq('is_active', true);
-
-      if (debouncedFilters.city) {
-        query = query.eq('city', debouncedFilters.city);
-      }
-
-      if (debouncedFilters.specialty) {
-        query = query.eq('specialty', debouncedFilters.specialty);
-      }
-
       const search = debouncedFilters.search?.replace(/,/g, ' ').trim();
-      if (search) {
-        query = query.or(`name.ilike.%${search}%,specialty.ilike.%${search}%,city.ilike.%${search}%`);
-      }
 
-      const { data, error } = await query;
-      if (error) throw error;
+      // Data access via core ports (SSOT); the merge/filter/sort/presentation
+      // below are pure view transforms over the returned DTOs.
+      const clinics = await coreContainer.clinic.searchClinics({
+        activeOnly: true,
+        city: debouncedFilters.city || undefined,
+        specialty: debouncedFilters.specialty || undefined,
+        searchTerm: search || undefined,
+      });
 
-      const clinicRows = (data || []) as ClinicRow[];
-      if (clinicRows.length === 0) {
+      if (clinics.length === 0) {
         return [];
       }
 
-      const clinicIds = clinicRows.map((clinic) => clinic.id);
-      const { data: ratingData, error: ratingError } = await supabase
-        .from('clinic_rating_stats')
-        .select('clinic_id, average_rating, total_ratings')
-        .in('clinic_id', clinicIds);
-
-      if (ratingError) throw ratingError;
+      const ratingStats = await coreContainer.rating.getClinicRatingStatsByIds(
+        clinics.map((clinic) => clinic.id),
+      );
 
       const ratingByClinicId = new Map<string, ClinicRatingStats>();
-      for (const row of (ratingData || []) as ClinicRatingStatsRow[]) {
+      for (const row of ratingStats) {
         if (!row.clinic_id) continue;
         ratingByClinicId.set(row.clinic_id, {
           averageRating: Number(row.average_rating ?? 0),
@@ -213,7 +188,7 @@ export function useClinicSearch(filters: ClinicSearchFilters) {
         });
       }
 
-      let results = clinicRows.map((row) => mapClinicRowToSearchResult(row, ratingByClinicId.get(row.id)));
+      let results = clinics.map((clinic) => mapClinicToSearchResult(clinic, ratingByClinicId.get(clinic.id)));
 
       if (typeof debouncedFilters.minRating === 'number') {
         results = results.filter((clinic) => clinic.average_rating >= debouncedFilters.minRating);

@@ -7,9 +7,14 @@
  */
 
 /**
- * User roles in the QueueMed system
+ * User roles in the QueueMed system.
+ *
+ * SSOT for the values is the Postgres `app_role` enum
+ * (`super_admin | clinic_owner | staff | patient`). Keep this union aligned
+ * with it — a mismatch silently demotes users (a `super_admin` row that maps
+ * to no known role falls through to the lowest privilege).
  */
-export type UserRole = "patient" | "staff" | "clinic_owner" | "admin";
+export type UserRole = "patient" | "staff" | "clinic_owner" | "super_admin";
 
 /**
  * Authentication context passed to service and tool handlers.

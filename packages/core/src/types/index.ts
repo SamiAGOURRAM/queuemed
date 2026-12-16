@@ -20,6 +20,22 @@ export * from './database.js';
 export * from './auth.js';
 
 // ============================================================================
+// NOTIFICATION TYPES (decision-engine vocabulary; delivery lives in adapters)
+// ============================================================================
+export * from './notification.js';
+export * from './admin.js';
+export * from './identity.js';
+export * from './profile.js';
+export * from './audit.js';
+export * from './dayClosure.js';
+export * from './invitation.js';
+export * from './referral.js';
+export * from './staff.js';
+export * from './analytics.js';
+export * from './ml.js';
+export * from './medicalRecords.js';
+
+// ============================================================================
 // BOOKING TYPES
 // ============================================================================
 export interface BookingSlot {
@@ -214,8 +230,19 @@ export interface QueueEntry {
 
 export interface CallNextPatientDTO {
   clinicId: string;
-  staffId: string;
+  /** Provider scope; omit/undefined = clinic-wide selection. */
+  staffId?: string;
   appointmentDate: string;
+  /** Who performed the call (audit/event). Defaults to staffId when omitted. */
+  performedBy?: string;
+  /** Optional consultation resource to assign on call. */
+  resourceId?: string;
+  /** Clinic-wide vs provider-scoped schedule read (default true). */
+  useClinicWide?: boolean;
+  /** Provider ids the caller may manage (staff-scope guard). */
+  allowedStaffIds?: string[];
+  /** Reserved: skip absent patients during selection (default true). */
+  skipAbsentPatients?: boolean;
 }
 
 /**
@@ -336,6 +363,65 @@ export interface AbsentPatient {
 }
 
 /**
+ * Availability of a bookable clinic resource (room/chair/device), as returned
+ * by the `get_available_clinic_resources` RPC. `isOccupied` reflects whether a
+ * patient currently in progress holds the resource.
+ */
+export interface ClinicResourceAvailability {
+  id: string;
+  clinicId: string;
+  name: string;
+  resourceType: string;
+  capacity: number;
+  displayOrder: number;
+  isActive: boolean;
+  notes?: string | null;
+  isOccupied: boolean;
+}
+
+/** Clinic-level queue configuration (grace period, overflow, capacity). */
+export interface ClinicQueueConfig {
+  gracePeriodMinutes: number;
+  allowOverflow: boolean;
+  dailyCapacityLimit: number | null;
+  settings?: Record<string, unknown> | null;
+}
+
+/** A bookable clinic resource (room/chair/device) — the `clinic_resources` row. */
+export interface ClinicResource {
+  id: string;
+  clinicId: string;
+  name: string;
+  resourceType: string;
+  capacity: number;
+  displayOrder: number;
+  isActive: boolean;
+  notes: string | null;
+  createdAt?: string;
+  updatedAt?: string;
+}
+
+/** Input to create a clinic resource (via the `create_clinic_resource` RPC). */
+export interface CreateClinicResourceInput {
+  clinicId: string;
+  name: string;
+  resourceType: string;
+  capacity: number;
+  notes?: string | null;
+  createdBy?: string | null;
+}
+
+/** Input to update an existing clinic resource. */
+export interface UpdateClinicResourceInput {
+  name: string;
+  resourceType: string;
+  capacity: number;
+  notes?: string | null;
+  isActive: boolean;
+  displayOrder: number;
+}
+
+/**
  * State of a staff queue break (the `start/end/get_active_queue_break` RPCs
  * return this shape as JSON). Times are ISO strings.
  */
@@ -417,6 +503,12 @@ export interface Patient {
   updatedAt?: string;
 }
 
+/** Reachable contact details for a patient (registered profile or decrypted). */
+export interface PatientContact {
+  phoneNumber?: string;
+  email?: string;
+}
+
 export interface PatientProfile extends Patient {
   medicalHistory?: string;
   allergies?: string[];
@@ -487,6 +579,25 @@ export interface Clinic {
 }
 
 /**
+ * Fields required to create a clinic (owner onboarding). Mirrors the NOT NULL
+ * columns on `clinics` (name/specialty/address/city/phone/owner) so an invalid
+ * insert fails before the round-trip.
+ */
+export interface CreateClinicInput {
+  name: string;
+  nameAr?: string;
+  specialty: string;
+  address: string;
+  city: string;
+  phoneNumber: string;
+  email?: string;
+  /** A `practice_type` enum value; validated/cast at the adapter boundary. */
+  practiceType?: string;
+  /** Owning user (auth user id). */
+  ownerId: string;
+}
+
+/**
  * Clinic settings are stored as opaque JSON in the DB (`clinics.settings`), so
  * the canonical contract is "an open record". These are the known, optional
  * fields; the index signature reflects that the DB column may carry additional
@@ -553,22 +664,9 @@ export interface DoctorSearchParams {
   limit?: number;
 }
 
-// ============================================================================
-// NOTIFICATION TYPES
-// ============================================================================
-export interface NotificationRequest {
-  recipientId: string;
-  type: NotificationType;
-  channel: NotificationChannel;
-  template: string;
-  data: Record<string, unknown>;
-}
-
-export type NotificationType = 
-  | 'appointment_reminder' 
-  | 'queue_update' 
-  | 'appointment_confirmation'
-  | 'appointment_cancellation';
-
-export type NotificationChannel = 'sms' | 'email' | 'whatsapp' | 'push';
+// NOTIFICATION TYPES — SSOT is `./notification.ts` (barreled above): the
+// `NotificationType` enum + `NotificationInstruction`. The former hand-rolled
+// `NotificationType`/`NotificationChannel` unions and `NotificationRequest`
+// interface lived here and shadowed the enum through this barrel (web saw a
+// type-only `NotificationType`); removed — they had zero consumers.
 

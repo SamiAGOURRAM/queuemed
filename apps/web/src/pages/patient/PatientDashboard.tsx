@@ -1,7 +1,7 @@
 import { useEffect, useState, useCallback, useMemo } from "react";
 import { useNavigate } from "react-router-dom";
 import { useAuth } from "@/hooks/useAuth";
-import { supabase } from "@/integrations/supabase/client";
+import { coreContainer } from "@/services/core/coreContainer";
 import { queueService } from "@/services/queue";
 import { patientService } from "@/services/patient";
 import { Button } from "@/components/ui/button";
@@ -149,33 +149,20 @@ export default function PatientDashboard() {
       }
 
       // Last profile fallback for legacy/missing service responses.
-      const { data: profileRow } = await supabase
-        .from('profiles')
-        .select('full_name')
-        .eq('id', user.id)
-        .maybeSingle();
+      const profileName = await coreContainer.profile.getDisplayName(user.id);
 
-      setPatientFullName(pickBestDisplayName(profileRow?.full_name, metadataName));
+      setPatientFullName(pickBestDisplayName(profileName, metadataName));
     } catch (error) {
       logger.error("Error fetching patient name", error instanceof Error ? error : new Error(String(error)), { userId: user?.id });
 
       try {
-        const [{ data: profileRow }, { data: patientRow }] = await Promise.all([
-          supabase
-            .from('profiles')
-            .select('full_name')
-            .eq('id', user.id)
-            .maybeSingle(),
-          supabase
-            .from('patients')
-            .select('display_name')
-            .eq('user_id', user.id)
-            .eq('is_anonymized', false)
-            .maybeSingle(),
+        const [profileName, activePatient] = await Promise.all([
+          coreContainer.profile.getDisplayName(user.id),
+          coreContainer.patient.getActivePatientByUser(user.id),
         ]);
 
         setPatientFullName(
-          pickBestDisplayName(profileRow?.full_name, patientRow?.display_name, metadataName)
+          pickBestDisplayName(profileName, activePatient?.displayName, metadataName)
         );
       } catch {
         setPatientFullName(metadataName);

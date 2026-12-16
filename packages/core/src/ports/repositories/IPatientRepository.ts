@@ -5,11 +5,17 @@
  * Implementations: SupabasePatientRepository, MySQLPatientRepository, etc.
  */
 
-import type { Patient, PatientProfile, QueueEntry, WalkInPatient } from '../../types.js';
+import type { Patient, PatientProfile, PatientContact, QueueEntry, WalkInPatient } from '../../types.js';
 
 export interface IPatientRepository {
   /** Get patient by ID (profile lookup). */
   getById(patientId: string): Promise<Patient | null>;
+
+  /**
+   * Resolve the active (non-anonymized) `patients` record for an app user.
+   * Returns the patient id + display name, or null if the user has none.
+   */
+  getActiveByUserId(userId: string): Promise<{ id: string; displayName: string | null } | null>;
 
   /**
    * Resolve a patient by phone via the `find_patient_by_phone` RPC.
@@ -29,6 +35,12 @@ export interface IPatientRepository {
 
   /** Get patient profile with extended info. */
   getProfile(patientId: string): Promise<PatientProfile | null>;
+
+  /**
+   * Resolve a patient's reachable contact (phone/email): the linked profile
+   * first, falling back to decrypted walk-in contact. Empty object if none.
+   */
+  getContact(patientId: string): Promise<PatientContact>;
 
   /** Get patient's appointments with optional filters. */
   getAppointments(

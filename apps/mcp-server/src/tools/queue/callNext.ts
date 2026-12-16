@@ -16,6 +16,7 @@ import {
   AuthorizationError,
 } from "../../utils/errors.js";
 import type { AuthContext } from "@queuemed/core";
+import { roleHasAccess, isSuperAdmin } from "../../middleware/auth/roleGuard.js";
 
 // ============================================
 // INPUT SCHEMA
@@ -113,7 +114,7 @@ export async function executeQueueCallNext(
     );
   }
 
-  if (context.role !== "staff" && context.role !== "clinic_owner" && context.role !== "admin") {
+  if (!roleHasAccess(context.role, "staff")) {
     throw new AuthorizationError(
       "Only clinic staff can call patients."
     );
@@ -142,7 +143,7 @@ export async function executeQueueCallNext(
   }
 
   // Verify staff has access to this clinic
-  if (context.clinicId && context.clinicId !== clinicId && context.role !== "admin") {
+  if (context.clinicId && context.clinicId !== clinicId && !isSuperAdmin(context)) {
     throw new AuthorizationError(
       "You can only call patients in your own clinic."
     );

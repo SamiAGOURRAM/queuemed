@@ -1,8 +1,8 @@
 import { useEffect, useState, useCallback } from "react";
 import { useAuth } from "@/hooks/useAuth";
 import { useClinicPermissions } from "@/hooks/useClinicPermissions";
-import { supabase } from "@/integrations/supabase/client";
 import { staffService } from "@/services/staff";
+import { invitationService } from "@/services/invitation";
 import { logger } from "@/services/shared/logging/Logger";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
@@ -24,25 +24,24 @@ import {
   DialogTrigger,
 } from "@/components/ui/dialog";
 import { Badge } from "@/components/ui/badge";
-import type { Database, Json } from "@/integrations/supabase/types";
 import {
   CLINIC_PERMISSION_LABELS,
   countAllowedPermissions,
   getDefaultClinicRoleDefinitions,
   getRoleLabel,
+  isProviderRole,
   normalizeRoleKey,
   parseClinicRoleDefinitions,
   permissionsFromBaseRole,
   serializeClinicRoleDefinitions,
+  DEFAULT_CLINIC_ROLE,
   type BaseClinicRole,
   type ClinicRoleDefinition,
   type ClinicRolePermissions,
 } from "@/lib/clinicRolePermissions";
 
-type ClinicRow = Database["public"]["Tables"]["clinics"]["Row"];
-type ClinicStaffRow = Database["public"]["Tables"]["clinic_staff"]["Row"];
-type AuditLogRow = Database["public"]["Tables"]["audit_logs"]["Row"];
-type ProfileRow = Database["public"]["Tables"]["profiles"]["Row"];
+import { coreContainer } from "@/services/core/coreContainer";
+import type { Clinic, ClinicSettings, StaffProfile, UserProfileContact } from "@queuemed/core";
 
 interface RoleAuditEvent {
   id: string;
@@ -58,16 +57,11 @@ interface RoleAuditEvent {
   createdAt: string;
 }
 
-interface StaffMember extends ClinicStaffRow {
-  profile?: {
-    id: string;
-    full_name: string | null;
-    email: string | null;
-    phone_number: string | null;
-  } | null;
+interface StaffMember extends StaffProfile {
+  profile?: UserProfileContact | null;
 }
 
-function readClinicSettings(settings: ClinicRow["settings"]): Record<string, unknown> {
+function readClinicSettings(settings: unknown): Record<string, unknown> {
   if (!settings || typeof settings !== "object" || Array.isArray(settings)) {
     return {};
   }
@@ -89,22 +83,13 @@ function getRoleChoicesForMember(
     {
       key: memberRoleKey,
       label: getRoleLabel(memberRoleKey, roleDefinitions),
-      baseRole: "staff",
-      permissions: permissionsFromBaseRole("staff"),
+      baseRole: DEFAULT_CLINIC_ROLE,
+      permissions: permissionsFromBaseRole(DEFAULT_CLINIC_ROLE),
       isSystem: false,
     },
   ];
 }
 
-function isProviderRole(roleKey: string, roleDefinitions: ClinicRoleDefinition[]): boolean {
-  const normalizedRoleKey = normalizeRoleKey(roleKey || "staff");
-  if (normalizedRoleKey === "doctor") {
-    return true;
-  }
-
-  const role = roleDefinitions.find((roleDefinition) => roleDefinition.key === normalizedRoleKey);
-  return role?.baseRole === "doctor";
-}
 
 function asObjectRecord(value: unknown): Record<string, unknown> {
   if (!value || typeof value !== "object" || Array.isArray(value)) {
@@ -185,12 +170,12 @@ export default function TeamManagement() {
   const canAssignTeamRoles = canManageTeam && canManageRoles;
   const canManageQueueAssignments = canManageTeam;
 
-  const [clinic, setClinic] = useState<ClinicRow | null>(null);
+  const [clinic, setClinic] = useState<Clinic | null>(null);
   const [staff, setStaff] = useState<StaffMember[]>([]);
   const [showInvite, setShowInvite] = useState(false);
   const [inviteEmail, setInviteEmail] = useState("");
   const [inviteName, setInviteName] = useState("");
-  const [inviteRole, setInviteRole] = useState("staff");
+  const [inviteRole, setInviteRole] = useState<string>(DEFAULT_CLINIC_ROLE);
   const [sending, setSending] = useState(false);
   const [isLoading, setIsLoading] = useState(true);
   const [updatingStaffId, setUpdatingStaffId] = useState<string | null>(null);
@@ -202,9 +187,9 @@ export default function TeamManagement() {
   const [showRoleEditor, setShowRoleEditor] = useState(false);
   const [editingRole, setEditingRole] = useState<ClinicRoleDefinition | null>(null);
   const [roleLabelDraft, setRoleLabelDraft] = useState("");
-  const [roleBaseDraft, setRoleBaseDraft] = useState<BaseClinicRole>("staff");
+  const [roleBaseDraft, setRoleBaseDraft] = useState<BaseClinicRole>(DEFAULT_CLINIC_ROLE);
   const [rolePermissionsDraft, setRolePermissionsDraft] = useState<ClinicRolePermissions>(
-    permissionsFromBaseRole("staff")
+    permissionsFromBaseRole(DEFAULT_CLINIC_ROLE)
   );
   const [queueAssignmentsByStaffId, setQueueAssignmentsByStaffId] = useState<Record<string, string[]>>({});
   const [queueAssignmentEditor, setQueueAssignmentEditor] = useState<{
@@ -230,25 +215,17 @@ export default function TeamManagement() {
           role_definitions: serializeClinicRoleDefinitions(nextDefinitions),
         };
 
-        const { data, error } = await supabase
-          .from("clinics")
-          .update({ settings: nextSettings as Json })
-          .eq("id", clinic.id)
-          .select("*")
-          .single();
-
-        if (error) {
-          throw error;
-        }
-
-        const updatedClinic = data as ClinicRow;
+        const updatedClinic = await coreContainer.clinic.updateClinicSettings(
+          clinic.id,
+          nextSettings as Partial<ClinicSettings>,
+        );
         const parsedDefinitions = parseClinicRoleDefinitions(updatedClinic.settings);
 
         setClinic(updatedClinic);
         setRoleDefinitions(parsedDefinitions);
 
         setInviteRole((currentRole) =>
-          parsedDefinitions.some((role) => role.key === currentRole) ? currentRole : "staff"
+          parsedDefinitions.some((role) => role.key === currentRole) ? currentRole : DEFAULT_CLINIC_ROLE
         );
 
         return true;
@@ -279,56 +256,39 @@ export default function TeamManagement() {
       setRoleDefinitions(parsedDefinitions);
 
       setInviteRole((currentRole) =>
-        parsedDefinitions.some((role) => role.key === currentRole) ? currentRole : "staff"
+        parsedDefinitions.some((role) => role.key === currentRole) ? currentRole : DEFAULT_CLINIC_ROLE
       );
 
-      const { data: staffData, error: staffError } = await supabase
-        .from("clinic_staff")
-        .select("*")
-        .eq("clinic_id", scopedClinic.id);
+      let typedStaffRows: StaffProfile[] = [];
+      try {
+        typedStaffRows = await staffService.getStaffByClinic(scopedClinic.id);
+      } catch (staffError) {
+        logger.error("Staff fetch error", staffError instanceof Error ? staffError : new Error(String(staffError)), { clinicId: scopedClinic.id });
+      }
 
-      if (staffError) {
-        logger.error("Staff fetch error", staffError, { clinicId: scopedClinic.id });
-      } else if (staffData) {
-        const typedStaffRows = Array.isArray(staffData) ? (staffData as unknown as ClinicStaffRow[]) : [];
-
+      {
         const userIds = [...new Set(
           typedStaffRows
-            .map((member) => member.user_id)
+            .map((member) => member.userId)
             .filter((value): value is string => typeof value === "string" && value.length > 0)
         )];
 
-        let profileMap = new Map<string, StaffMember["profile"]>();
+        let profileMap = new Map<string, UserProfileContact>();
 
         if (userIds.length > 0) {
-          const { data: profileRows, error: profileError } = await supabase
-            .from("profiles")
-            .select("id, full_name, email, phone_number")
-            .in("id", userIds);
-
-          if (profileError) {
+          try {
+            profileMap = await coreContainer.profile.getProfiles(userIds);
+          } catch (profileError) {
             logger.warn("Staff profile fetch warning", {
               clinicId: scopedClinic.id,
-              reason: profileError.message,
+              reason: profileError instanceof Error ? profileError.message : String(profileError),
             });
-          } else if (profileRows) {
-            profileMap = new Map(
-              profileRows.map((profile) => [
-                profile.id,
-                {
-                  id: profile.id,
-                  full_name: profile.full_name,
-                  email: profile.email,
-                  phone_number: profile.phone_number,
-                },
-              ])
-            );
           }
         }
 
         const normalizedStaff = typedStaffRows.map((member) => ({
           ...member,
-          profile: profileMap.get(member.user_id) ?? null,
+          profile: profileMap.get(member.userId) ?? null,
         })) as StaffMember[];
 
         setStaff(normalizedStaff);
@@ -345,92 +305,67 @@ export default function TeamManagement() {
         }
 
         if (canManageRoles) {
-          const { data: auditRows, error: auditError } = await supabase
-            .from("audit_logs")
-            .select("id, user_id, action, changes, created_at")
-            .eq("clinic_id", scopedClinic.id)
-            .in("entity_type", ["user_role", "clinic_staff_role"])
-            .order("created_at", { ascending: false })
-            .limit(12);
-
-          if (auditError) {
+          let auditEntries: Awaited<ReturnType<typeof coreContainer.audit.getRoleChangeHistory>> = [];
+          try {
+            auditEntries = await coreContainer.audit.getRoleChangeHistory(scopedClinic.id, 12);
+          } catch (auditError) {
             logger.warn("Role audit fetch warning", {
               clinicId: scopedClinic.id,
-              reason: auditError.message,
+              reason: auditError instanceof Error ? auditError.message : String(auditError),
             });
-            setRoleAuditEvents([]);
+          }
+
+          const baseEvents = auditEntries.map((row) => {
+            const changes = asObjectRecord(row.changes);
+            return {
+              id: row.id,
+              actorUserId: row.actorUserId,
+              actorName: null,
+              actorEmail: null,
+              targetUserId: asOptionalString(changes.target_user_id),
+              targetName: null,
+              targetEmail: null,
+              action: row.action,
+              oldRole: asOptionalString(changes.old_role),
+              newRole: asOptionalString(changes.new_role),
+              createdAt: row.createdAt || new Date().toISOString(),
+            } as RoleAuditEvent;
+          });
+
+          const principalUserIds = Array.from(
+            new Set(
+              baseEvents
+                .flatMap((event) => [event.actorUserId, event.targetUserId])
+                .filter((value): value is string => typeof value === "string" && value.length > 0)
+            )
+          );
+
+          if (principalUserIds.length === 0) {
+            setRoleAuditEvents(baseEvents);
           } else {
-            const typedAuditRows = Array.isArray(auditRows) ? (auditRows as AuditLogRow[]) : [];
-
-            const baseEvents = typedAuditRows.map((row) => {
-              const changes = asObjectRecord(row.changes);
-              return {
-                id: row.id,
-                actorUserId: row.user_id,
-                actorName: null,
-                actorEmail: null,
-                targetUserId: asOptionalString(changes.target_user_id),
-                targetName: null,
-                targetEmail: null,
-                action: row.action,
-                oldRole: asOptionalString(changes.old_role),
-                newRole: asOptionalString(changes.new_role),
-                createdAt: row.created_at || new Date().toISOString(),
-              } as RoleAuditEvent;
-            });
-
-            const principalUserIds = Array.from(
-              new Set(
-                baseEvents
-                  .flatMap((event) => [event.actorUserId, event.targetUserId])
-                  .filter((value): value is string => typeof value === "string" && value.length > 0)
-              )
-            );
-
-            if (principalUserIds.length === 0) {
-              setRoleAuditEvents(baseEvents);
-            } else {
-              const { data: principalProfiles, error: principalError } = await supabase
-                .from("profiles")
-                .select("id, full_name, email")
-                .in("id", principalUserIds);
-
-              if (principalError) {
-                logger.warn("Role audit principal profile fetch warning", {
-                  clinicId: scopedClinic.id,
-                  reason: principalError.message,
-                });
-                setRoleAuditEvents(baseEvents);
-              } else {
-                const profileRows = Array.isArray(principalProfiles)
-                  ? (principalProfiles as ProfileRow[])
-                  : [];
-
-                const principalMap = new Map(
-                  profileRows.map((profile) => [
-                    profile.id,
-                    {
-                      name: profile.full_name,
-                      email: profile.email,
-                    },
-                  ])
-                );
-
-                setRoleAuditEvents(
-                  baseEvents.map((event) => {
-                    const actorProfile = event.actorUserId ? principalMap.get(event.actorUserId) : undefined;
-                    const targetProfile = event.targetUserId ? principalMap.get(event.targetUserId) : undefined;
-                    return {
-                      ...event,
-                      actorName: actorProfile?.name ?? null,
-                      actorEmail: actorProfile?.email ?? null,
-                      targetName: targetProfile?.name ?? null,
-                      targetEmail: targetProfile?.email ?? null,
-                    };
-                  })
-                );
-              }
+            let principalMap = new Map<string, UserProfileContact>();
+            try {
+              principalMap = await coreContainer.profile.getProfiles(principalUserIds);
+            } catch (principalError) {
+              logger.warn("Role audit principal profile fetch warning", {
+                clinicId: scopedClinic.id,
+                reason: principalError instanceof Error ? principalError.message : String(principalError),
+              });
             }
+
+            setRoleAuditEvents(
+              baseEvents.map((event) => {
+                const actorProfile = event.actorUserId ? principalMap.get(event.actorUserId) : undefined;
+                const targetProfile = event.targetUserId ? principalMap.get(event.targetUserId) : undefined;
+                return {
+                  ...event,
+                  actorName: actorProfile?.fullName ?? null,
+                  actorEmail: actorProfile?.email ?? null,
+                  targetName: targetProfile?.fullName ?? null,
+                  targetEmail: targetProfile?.email ?? null,
+                };
+              })
+            );
           }
         } else {
           setRoleAuditEvents([]);
@@ -493,25 +428,15 @@ export default function TeamManagement() {
 
     setSending(true);
     try {
-      const invitationBody = {
+      logger.debug("Sending invitation", { clinicId: clinic.id, email: inviteEmail, role: finalRole });
+
+      await invitationService.sendInvitation({
         clinicId: clinic.id,
         email: inviteEmail,
         fullName: inviteName,
         role: finalRole,
-      };
-      
-      logger.debug("Sending invitation", { clinicId: clinic.id, email: inviteEmail, role: finalRole });
-      
-      const { data, error } = await supabase.functions.invoke("send-staff-invitation", {
-        body: invitationBody,
       });
-      
-      if (error) {
-        logger.error("Invitation response error", error, { clinicId: clinic.id, email: inviteEmail });
-        throw error;
-      } else {
-        logger.info("Invitation sent successfully", { clinicId: clinic.id, email: inviteEmail, role: finalRole });
-      }
+      logger.info("Invitation sent successfully", { clinicId: clinic.id, email: inviteEmail, role: finalRole });
 
       toast({
         title: "Success",
@@ -521,7 +446,7 @@ export default function TeamManagement() {
       setShowInvite(false);
       setInviteEmail("");
       setInviteName("");
-      setInviteRole("staff");
+      setInviteRole(DEFAULT_CLINIC_ROLE);
     } catch (error) {
       logger.error("Error sending invitation", error instanceof Error ? error : new Error(String(error)), { clinicId: clinic?.id, email: inviteEmail });
       toast({
@@ -538,8 +463,8 @@ export default function TeamManagement() {
     if (!canManageRoles) return;
     setEditingRole(null);
     setRoleLabelDraft("");
-    setRoleBaseDraft("staff");
-    setRolePermissionsDraft(permissionsFromBaseRole("staff"));
+    setRoleBaseDraft(DEFAULT_CLINIC_ROLE);
+    setRolePermissionsDraft(permissionsFromBaseRole(DEFAULT_CLINIC_ROLE));
     setShowRoleEditor(true);
   };
 
@@ -785,7 +710,7 @@ export default function TeamManagement() {
   };
 
     const providerStaff = staff.filter((member) =>
-      isProviderRole(member.role || "staff", roleDefinitions)
+      isProviderRole(member.role, roleDefinitions)
     );
     const hiddenProfileCount = staff.filter((member) => !member.profile).length;
 
@@ -912,7 +837,7 @@ export default function TeamManagement() {
             <DialogFooter>
               <Button variant="outline" onClick={() => {
                 setShowInvite(false);
-                setInviteRole("staff");
+                setInviteRole(DEFAULT_CLINIC_ROLE);
               }}>
                 Cancel
               </Button>
@@ -949,7 +874,7 @@ export default function TeamManagement() {
               <Activity className="w-3.5 h-3.5 text-muted-foreground" />
             </div>
           </div>
-          <div className="text-2xl font-semibold text-foreground">{staff.filter(s => s.is_active).length}</div>
+          <div className="text-2xl font-semibold text-foreground">{staff.filter(s => s.isActive).length}</div>
         </div>
 
         <div className="border border-border rounded-lg bg-card p-4">
@@ -1127,10 +1052,10 @@ export default function TeamManagement() {
             </TableHeader>
             <TableBody>
               {staff.map((member) => {
-                const memberRoleKey = normalizeRoleKey(member.role || "staff");
+                const memberRoleKey = normalizeRoleKey(member.role || "");
                 const memberRoleLabel = getRoleLabel(memberRoleKey, roleDefinitions);
                 const memberRoleChoices = getRoleChoicesForMember(memberRoleKey, roleDefinitions);
-                const memberIsClinicOwner = clinic.owner_id === member.user_id;
+                const memberIsClinicOwner = clinic.ownerId === member.userId;
 
                 return (
                   <TableRow key={member.id} className="group">
@@ -1138,14 +1063,14 @@ export default function TeamManagement() {
                       <div className="flex items-center gap-3">
                         <div className="relative flex-shrink-0">
                           <div className="h-9 w-9 rounded-lg bg-foreground text-background flex items-center justify-center text-sm font-semibold">
-                            {(member.profile?.full_name || "P").charAt(0).toUpperCase()}
+                            {(member.profile?.fullName || "P").charAt(0).toUpperCase()}
                           </div>
-                          {member.is_active && (
+                          {member.isActive && (
                             <div className="absolute -bottom-0.5 -right-0.5 w-2.5 h-2.5 bg-emerald-500 border-2 border-background rounded-full"></div>
                           )}
                         </div>
                         <span className="font-medium text-foreground">
-                          {member.profile?.full_name || "Profile hidden"}
+                          {member.profile?.fullName || "Profile hidden"}
                         </span>
                       </div>
                     </TableCell>
@@ -1153,8 +1078,8 @@ export default function TeamManagement() {
                       {member.profile?.email || "—"}
                     </TableCell>
                     <TableCell>
-                      <Badge variant={member.is_active ? "default" : "secondary"} className="text-xs">
-                        {member.is_active ? "Active" : "Inactive"}
+                      <Badge variant={member.isActive ? "default" : "secondary"} className="text-xs">
+                        {member.isActive ? "Active" : "Inactive"}
                       </Badge>
                     </TableCell>
                     <TableCell>
@@ -1211,7 +1136,7 @@ export default function TeamManagement() {
                           );
                         }
 
-                        const isProvider = isProviderRole(member.role || "staff", roleDefinitions);
+                        const isProvider = isProviderRole(member.role, roleDefinitions);
                         if (isProvider) {
                           return (
                             <Badge variant="outline" className="text-xs">
@@ -1275,7 +1200,7 @@ export default function TeamManagement() {
             <DialogTitle>Set Queue Access</DialogTitle>
             <DialogDescription>
               {queueAssignmentEditor.member
-                ? `Choose which doctor queues ${queueAssignmentEditor.member.profile?.full_name || "this staff member"} can manage.`
+                ? `Choose which doctor queues ${queueAssignmentEditor.member.profile?.fullName || "this staff member"} can manage.`
                 : "Choose which doctor queues this staff member can manage."}
             </DialogDescription>
           </DialogHeader>
@@ -1297,10 +1222,10 @@ export default function TeamManagement() {
                     >
                       <div className="space-y-0.5">
                         <p className="text-sm font-medium text-foreground">
-                          {provider.profile?.full_name || "Profile hidden"}
+                          {provider.profile?.fullName || "Profile hidden"}
                         </p>
                         <p className="text-xs text-muted-foreground">
-                          {provider.profile?.email || getRoleLabel(normalizeRoleKey(provider.role || "doctor"), roleDefinitions)}
+                          {provider.profile?.email || getRoleLabel(normalizeRoleKey(provider.role || ""), roleDefinitions)}
                         </p>
                       </div>
                       <Checkbox

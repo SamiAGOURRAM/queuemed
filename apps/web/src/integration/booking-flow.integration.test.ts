@@ -1,6 +1,6 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { BookingService } from '@/services/booking/BookingService';
-import { QueueRepository } from '@/services/queue/repositories/QueueRepository';
+import { queueService } from '@/services/queue';
 import { supabase } from '@/integrations/supabase/client';
 
 const clinicId = import.meta.env.VITE_SMOKE_CLINIC_ID || '00000000-0000-0000-0000-00000000f101';
@@ -219,13 +219,12 @@ describe('Web Booking Flow Integration Smoke', () => {
     expect(duplicateBooking.success).toBe(false);
     expect((duplicateBooking.error || '').toLowerCase()).toContain('no longer available');
 
-    const queueRepository = new QueueRepository();
-    const patientAppointments = await queueRepository.getPatientAppointments(patientUserId);
+    const patientAppointments = await queueService.getPatientAppointments(patientUserId);
     const bookedAppointment = patientAppointments.find((entry) => entry.id === appointmentId);
     expect(bookedAppointment).toBeDefined();
     expect(bookedAppointment?.clinic?.name).toBe('Smoke Web Booking Clinic');
 
-    const cancelled = await queueRepository.cancelAppointmentViaRpc(
+    const cancelled = await queueService.cancelAppointment(
       appointmentId,
       patientUserId,
       'smoke_web_flow_cancel'

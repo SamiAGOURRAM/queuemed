@@ -1,10 +1,12 @@
 import { useEffect, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { BarChart3, Clock, ShieldAlert, UserX, Users } from 'lucide-react';
-import { supabase } from '@/integrations/supabase/client';
+import { coreContainer } from '@/services/core/coreContainer';
+import type { DoctorActivityReportRow } from '@queuemed/core';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
 import { useToast } from '@/hooks/use-toast';
+import { logger } from '@/services/shared/logging/Logger';
 
 type RangeKey = 'today' | 'week' | 'month';
 
@@ -32,17 +34,7 @@ export function DoctorActivityCard({ clinicId }: DoctorActivityCardProps) {
   const { t } = useTranslation();
   const { toast } = useToast();
   const [range, setRange] = useState<RangeKey>('today');
-  const [rows, setRows] = useState<Array<{
-    staff_id: string;
-    doctor_name: string;
-    specialization: string | null;
-    completed_count: number;
-    in_progress_count: number;
-    cancelled_count: number;
-    no_show_count: number;
-    avg_duration_minutes: number | null;
-    total_patients: number;
-  }>>([]);
+  const [rows, setRows] = useState<DoctorActivityReportRow[]>([]);
   const [loading, setLoading] = useState(true);
   const [permissionDenied, setPermissionDenied] = useState(false);
 
@@ -53,42 +45,29 @@ export function DoctorActivityCard({ clinicId }: DoctorActivityCardProps) {
     setLoading(true);
     setPermissionDenied(false);
     (async () => {
-      const { data, error } = await supabase.rpc('get_doctor_activity_report', {
-        p_clinic_id: clinicId,
-        p_from_date: from,
-        p_to_date: to,
-      });
-
-      if (cancelled) return;
-
-      if (error) {
+      try {
+        const data = await coreContainer.analytics.getDoctorActivityReport(clinicId, from, to);
+        if (cancelled) return;
+        setPermissionDenied(false);
+        setRows(data);
+      } catch (error) {
+        if (cancelled) return;
         // 42501 = permission denied (raised by the server-side RPC)
         if ((error as { code?: string }).code === '42501') {
           setPermissionDenied(true);
           setRows([]);
         } else {
+          logger.error('Failed to load doctor activity', error as Error, { clinicId });
           toast({
             title: t('doctorActivity.errors.loadTitle', 'Could not load doctor activity'),
-            description: error.message,
+            description: error instanceof Error ? error.message : 'Unknown error',
             variant: 'destructive',
           });
           setRows([]);
         }
-      } else {
-        setPermissionDenied(false);
-        setRows((data ?? []) as Array<{
-          staff_id: string;
-          doctor_name: string;
-          specialization: string | null;
-          completed_count: number;
-          in_progress_count: number;
-          cancelled_count: number;
-          no_show_count: number;
-          avg_duration_minutes: number | null;
-          total_patients: number;
-        }>);
+      } finally {
+        if (!cancelled) setLoading(false);
       }
-      setLoading(false);
     })();
 
     return () => {
@@ -99,10 +78,10 @@ export function DoctorActivityCard({ clinicId }: DoctorActivityCardProps) {
   const totals = useMemo(() => {
     return rows.reduce(
       (acc, r) => {
-        acc.completed += r.completed_count;
-        acc.inProgress += r.in_progress_count;
-        acc.cancelled += r.cancelled_count;
-        acc.noShow += r.no_show_count;
+        acc.completed += r.completedCount;
+        acc.inProgress += r.inProgressCount;
+        acc.cancelled += r.cancelledCount;
+        acc.noShow += r.noShowCount;
         return acc;
       },
       { completed: 0, inProgress: 0, cancelled: 0, noShow: 0 }
@@ -185,26 +164,26 @@ export function DoctorActivityCard({ clinicId }: DoctorActivityCardProps) {
               </thead>
               <tbody>
                 {rows.map((row) => (
-                  <tr key={row.staff_id} className="border-t border-border/40">
+                  <tr key={row.staffId} className="border-t border-border/40">
                     <td className="px-4 py-2.5">
-                      <div className="font-medium text-foreground">{row.doctor_name}</div>
+                      <div className="font-medium text-foreground">{row.doctorName}</div>
                       {row.specialization && (
                         <div className="text-xs text-muted-foreground">{row.specialization}</div>
                       )}
                     </td>
                     <td className="px-3 py-2.5 text-right font-semibold text-foreground">
-                      {row.completed_count}
+                      {row.completedCount}
                     </td>
                     <td className="px-3 py-2.5 text-right text-muted-foreground">
-                      {row.avg_duration_minutes != null
+                      {row.avgDurationMinutes != null
                         ? t('doctorActivity.minutes', {
-                            value: Number(row.avg_duration_minutes).toFixed(0),
+                            value: Number(row.avgDurationMinutes).toFixed(0),
                             defaultValue: '{{value}} min',
                           })
                         : '—'}
                     </td>
                     <td className="px-3 py-2.5 text-right text-muted-foreground">
-                      {row.no_show_count}
+                      {row.noShowCount}
                     </td>
                   </tr>
                 ))}

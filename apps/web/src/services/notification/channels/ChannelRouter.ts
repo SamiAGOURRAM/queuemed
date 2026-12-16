@@ -1,30 +1,27 @@
 /**
- * Channel Router
- * Resolves the best reachable channel for a patient.
+ * Channel Router — web adapter for core's `IRecipientResolver` port.
  *
- * Contact fetching + PII decryption live here (web-specific); the *decision* of
- * which channel to use is delegated to the shared core policy `selectNotifyRoute`
- * so the web UI and the AI agent route identically.
+ * Contact fetching + PII decryption live here (web/Supabase-specific); the
+ * *decision* of which channel to use is delegated to the shared core policy
+ * `selectNotifyRoute`, so the web UI and the AI agent (via the core
+ * NotificationReactor) route patients identically. Returns core's `NotifyRoute`
+ * directly — there is no web-specific route shape to map to anymore.
  */
-import { selectNotifyRoute, type NotifyRoute } from '@queuemed/core';
+import {
+  selectNotifyRoute,
+  type NotifyRoute,
+  type IRecipientResolver,
+} from '@queuemed/core';
 import { supabase } from '@/integrations/supabase/client';
 import { logger } from '../../shared/logging/Logger';
-import { NotificationChannel } from '../models/NotificationModels';
-
-export interface ResolvedNotificationRoute {
-  channel: NotificationChannel;
-  phoneNumber?: string;
-  email?: string;
-  preferredLanguage: string;
-}
 
 type DecryptedPatient = {
   phone_number?: string | null;
   email?: string | null;
 };
 
-export class ChannelRouter {
-  async resolveForPatient(patientId: string): Promise<ResolvedNotificationRoute | null> {
+export class ChannelRouter implements IRecipientResolver {
+  async resolveForPatient(patientId: string): Promise<NotifyRoute | null> {
     const patientLookup = await supabase
       .from('patients')
       .select('user_id')
@@ -54,14 +51,12 @@ export class ChannelRouter {
         });
       } else if (profileLookup.data) {
         const profile = profileLookup.data;
-        const route = this.toRoute(
-          selectNotifyRoute({
-            phoneNumber: profile.phone_number,
-            email: profile.email,
-            preferredLanguage: profile.preferred_language,
-            notificationPreferences: profile.notification_preferences,
-          }),
-        );
+        const route = selectNotifyRoute({
+          phoneNumber: profile.phone_number,
+          email: profile.email,
+          preferredLanguage: profile.preferred_language,
+          notificationPreferences: profile.notification_preferences,
+        });
 
         if (route) {
           return route;
@@ -72,7 +67,7 @@ export class ChannelRouter {
     return this.resolveFallbackForWalkIn(patientId);
   }
 
-  private async resolveFallbackForWalkIn(patientId: string): Promise<ResolvedNotificationRoute | null> {
+  private async resolveFallbackForWalkIn(patientId: string): Promise<NotifyRoute | null> {
     const decryptedLookup = await supabase.rpc('get_patient_decrypted', {
       p_patient_id: patientId,
     });
@@ -90,24 +85,11 @@ export class ChannelRouter {
       return null;
     }
 
-    return this.toRoute(
-      selectNotifyRoute({
-        phoneNumber: contact.phone_number,
-        email: contact.email,
-        preferredLanguage: null,
-        notificationPreferences: null,
-      }),
-    );
-  }
-
-  /** Map the core route (NotifyChannel string) to the web shape (enum — identical values). */
-  private toRoute(route: NotifyRoute | null): ResolvedNotificationRoute | null {
-    if (!route) return null;
-    return {
-      channel: route.channel as NotificationChannel,
-      phoneNumber: route.phoneNumber,
-      email: route.email,
-      preferredLanguage: route.preferredLanguage,
-    };
+    return selectNotifyRoute({
+      phoneNumber: contact.phone_number,
+      email: contact.email,
+      preferredLanguage: null,
+      notificationPreferences: null,
+    });
   }
 }

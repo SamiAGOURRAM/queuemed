@@ -29,7 +29,7 @@ import { cn } from "@/lib/utils";
 import { logger } from "@/services/shared/logging/Logger";
 import { SlottedQueueView } from "./SlottedQueueView";
 import { OrdinalQueueList } from "./OrdinalQueueList";
-import { QueueRepository } from "@/services/queue/repositories/QueueRepository";
+import { coreContainer } from "@/services/core/coreContainer";
 import { QueueService } from "@/services/queue/QueueService";
 import { QueueStrategyFactory } from "@/services/queue/strategies/QueueStrategy";
 import { noShowDetectorService } from "@/services/queue/NoShowDetectorService";
@@ -153,8 +153,7 @@ export function EnhancedQueueManager({
   useEffect(() => {
     const fetchClinicConfig = async () => {
       try {
-        const repository = new QueueRepository();
-        const config = await repository.getClinicQueueConfigByStaffId(staffId);
+        const config = await coreContainer.queue.getClinicQueueConfigByStaffId(staffId);
         if (config) {
           setClinicConfig({ 
             gracePeriodMinutes: config.gracePeriodMinutes, 

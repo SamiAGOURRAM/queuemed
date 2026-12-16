@@ -1,82 +1,65 @@
-import { describe, expect, it } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { ReferralService } from './ReferralService';
-import type { Referral } from './models/ReferralModels';
 
-function makeReferral(overrides: Partial<Referral> = {}): Referral {
-  return {
-    id: 'ref-1',
-    patientId: 'patient-1',
-    clinicId: 'clinic-1',
-    sourceStaffId: 'staff-1',
-    sourceDoctorName: 'Dr. Source',
-    targetDoctorName: 'Dr. Target',
-    targetSpecialty: null,
-    targetClinicId: null,
-    targetClinicName: null,
-    reason: 'Test referral',
-    notes: null,
-    status: 'pending',
-    linkedAppointmentId: null,
-    responseNotes: null,
-    respondedAt: null,
-    createdAt: '2026-06-03T12:00:00Z',
-    updatedAt: '2026-06-03T12:00:00Z',
-    ...overrides,
-  };
-}
+// ReferralService is now a thin facade over @queuemed/core; the referral domain
+// logic (RPC persistence + computeAnalytics) and its unit tests live in core.
+// These tests assert the web layer delegates with identical arguments.
+const coreCreate = vi.hoisted(() => vi.fn());
+const coreRespond = vi.hoisted(() => vi.fn());
+const coreCancel = vi.hoisted(() => vi.fn());
+const coreGetByPatient = vi.hoisted(() => vi.fn());
+const coreComputeAnalytics = vi.hoisted(() => vi.fn());
 
-describe('ReferralService', () => {
-  describe('computeAnalytics', () => {
-    const service = new ReferralService();
+vi.mock('@queuemed/core', async (importActual) => ({
+  ...(await importActual<typeof import('@queuemed/core')>()),
+  createServiceContainer: () => ({
+    referral: {
+      createReferral: coreCreate,
+      respondToReferral: coreRespond,
+      cancelReferral: coreCancel,
+      getPatientReferrals: coreGetByPatient,
+      computeAnalytics: coreComputeAnalytics,
+    },
+  }),
+}));
 
-    it('returns zero analytics for empty array', () => {
-      const result = service.computeAnalytics([]);
-      expect(result.totalReferrals).toBe(0);
-      expect(result.pendingReferrals).toBe(0);
-      expect(result.acceptedReferrals).toBe(0);
-      expect(result.conversionRate).toBe(0);
-    });
+describe('ReferralService (web facade)', () => {
+  let service: ReferralService;
 
-    it('counts referrals by status', () => {
-      const referrals = [
-        makeReferral({ status: 'pending' }),
-        makeReferral({ id: 'ref-2', status: 'accepted' }),
-        makeReferral({ id: 'ref-3', status: 'declined' }),
-        makeReferral({ id: 'ref-4', status: 'completed' }),
-        makeReferral({ id: 'ref-5', status: 'cancelled' }),
-      ];
+  beforeEach(() => {
+    vi.clearAllMocks();
+    service = new ReferralService();
+  });
 
-      const result = service.computeAnalytics(referrals);
-      expect(result.totalReferrals).toBe(5);
-      expect(result.pendingReferrals).toBe(1);
-      expect(result.acceptedReferrals).toBe(1);
-      expect(result.declinedReferrals).toBe(1);
-      expect(result.completedReferrals).toBe(1);
-      expect(result.cancelledReferrals).toBe(1);
-    });
+  it('delegates createReferral', async () => {
+    coreCreate.mockResolvedValue('ref-new');
+    const input = { patientId: 'p', clinicId: 'c', sourceStaffId: 's', targetDoctorName: 'd', reason: 'r' };
+    expect(await service.createReferral(input)).toBe('ref-new');
+    expect(coreCreate).toHaveBeenCalledWith(input);
+  });
 
-    it('computes conversion rate', () => {
-      const referrals = [
-        makeReferral({ id: 'ref-1', status: 'accepted' }),
-        makeReferral({ id: 'ref-2', status: 'accepted' }),
-        makeReferral({ id: 'ref-3', status: 'declined' }),
-      ];
+  it('delegates respondToReferral', async () => {
+    coreRespond.mockResolvedValue(true);
+    await service.respondToReferral({ referralId: 'ref', newStatus: 'accepted' });
+    expect(coreRespond).toHaveBeenCalledWith({ referralId: 'ref', newStatus: 'accepted' });
+  });
 
-      const result = service.computeAnalytics(referrals);
-      expect(result.acceptedReferrals).toBe(2);
-      expect(result.declinedReferrals).toBe(1);
-      // 2/3 = 0.6667 -> Math.round(66.67) / 100 = 0.67
-      expect(result.conversionRate).toBeCloseTo(0.67, 1);
-    });
+  it('delegates cancelReferral', async () => {
+    coreCancel.mockResolvedValue(true);
+    await service.cancelReferral('ref');
+    expect(coreCancel).toHaveBeenCalledWith('ref');
+  });
 
-    it('returns 0 conversion rate when no responses', () => {
-      const referrals = [
-        makeReferral({ id: 'ref-1', status: 'pending' }),
-        makeReferral({ id: 'ref-2', status: 'cancelled' }),
-      ];
+  it('delegates getPatientReferrals', async () => {
+    coreGetByPatient.mockResolvedValue([]);
+    await service.getPatientReferrals('p', 'c');
+    expect(coreGetByPatient).toHaveBeenCalledWith('p', 'c');
+  });
 
-      const result = service.computeAnalytics(referrals);
-      expect(result.conversionRate).toBe(0);
-    });
+  it('delegates computeAnalytics', () => {
+    const analytics = { totalReferrals: 0, pendingReferrals: 0, acceptedReferrals: 0, declinedReferrals: 0, completedReferrals: 0, cancelledReferrals: 0, conversionRate: 0 };
+    coreComputeAnalytics.mockReturnValue(analytics);
+    expect(service.computeAnalytics([])).toBe(analytics);
+    expect(coreComputeAnalytics).toHaveBeenCalledWith([]);
   });
 });

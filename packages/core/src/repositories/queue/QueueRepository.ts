@@ -20,11 +20,26 @@ import {
   type UpdateAppointmentPaymentDTO,
   type PublicQueueStatus,
   type CreateQueueEntryDTO,
+  type ClinicResourceAvailability,
+  type ClinicQueueConfig,
 } from '../../types.js';
 import { NotFoundError, ValidationError, DatabaseError } from '../../errors.js';
 
 type AppointmentUpdate = Database['public']['Tables']['appointments']['Update'];
 type AbsentPatientRow = Database['public']['Tables']['absent_patients']['Row'];
+
+/** Row shape returned by the `get_available_clinic_resources` RPC. */
+type RawClinicResourceAvailabilityRow = {
+  id: string;
+  clinic_id: string;
+  name: string;
+  resource_type: string;
+  capacity: number;
+  display_order: number;
+  is_active: boolean;
+  notes?: string | null;
+  is_occupied: boolean;
+};
 
 // ---- Daily-schedule RPC payload shapes ----
 // The get_daily_schedule_for_* RPCs return a JSON object { queue_mode, schedule }
@@ -617,6 +632,26 @@ export class QueueRepository extends BaseRepository implements IQueueRepository 
     return this.mapToQueueEntry(data);
   }
 
+  async getAppointmentMeta(
+    appointmentId: string,
+  ): Promise<{ reasonForVisit?: string; notes?: string }> {
+    const { data, error } = await this.client
+      .from('appointments')
+      .select('reason_for_visit, notes')
+      .eq('id', appointmentId)
+      .maybeSingle();
+
+    if (error) {
+      this.logError('Failed to fetch appointment meta', new Error(error.message), { appointmentId });
+      throw error;
+    }
+
+    return {
+      reasonForVisit: data?.reason_for_visit ?? undefined,
+      notes: data?.notes ?? undefined,
+    };
+  }
+
   /**
    * Resolve the clinic's effective queue mode for a date (real RPC), with the
    * same legacy-term normalization the booking path uses.
@@ -890,6 +925,115 @@ export class QueueRepository extends BaseRepository implements IQueueRepository 
    * the `queue_overrides` audit row by the service — the absent record itself
    * has no such columns, so they are intentionally not carried here.
    */
+  /** Absent records for a clinic within a marked-absent date range (desc). */
+  async getAbsentPatients(
+    clinicId: string,
+    startDate: string,
+    endDate: string,
+  ): Promise<AbsentPatient[]> {
+    const { data, error } = await this.client
+      .from('absent_patients')
+      .select('*')
+      .eq('clinic_id', clinicId)
+      .gte('marked_absent_at', startDate)
+      .lte('marked_absent_at', endDate)
+      .order('marked_absent_at', { ascending: false });
+
+    if (error) {
+      this.logError('Failed to fetch absent patients', new Error(error.message), { clinicId });
+      throw error;
+    }
+
+    return (data ?? []).map((row) => this.mapToAbsentPatient(row));
+  }
+
+  /**
+   * Absent records whose grace period has expired and are still unresolved
+   * (not returned, not auto-cancelled), at or before `referenceTime`.
+   */
+  async getPendingGraceExpiries(referenceTime: Date, clinicId?: string): Promise<AbsentPatient[]> {
+    const referenceIso = referenceTime.toISOString();
+
+    let query = this.client
+      .from('absent_patients')
+      .select('*')
+      .is('returned_at', null)
+      .eq('auto_cancelled', false)
+      .not('grace_period_ends_at', 'is', null)
+      .lte('grace_period_ends_at', referenceIso)
+      .order('grace_period_ends_at', { ascending: true });
+
+    if (clinicId) {
+      query = query.eq('clinic_id', clinicId);
+    }
+
+    const { data, error } = await query;
+
+    if (error) {
+      this.logError('Failed to fetch pending grace expiries', new Error(error.message), { referenceIso });
+      throw error;
+    }
+
+    return (data ?? []).map((row) => this.mapToAbsentPatient(row));
+  }
+
+  /** Bookable resources for a clinic with current occupancy (via RPC). */
+  async getAvailableClinicResources(clinicId: string): Promise<ClinicResourceAvailability[]> {
+    const { data, error } = await this.client.rpc('get_available_clinic_resources', {
+      p_clinic_id: clinicId,
+    });
+
+    if (error) {
+      this.logError('Failed to fetch available clinic resources', new Error(error.message), { clinicId });
+      throw error;
+    }
+
+    const rows = Array.isArray(data) ? (data as RawClinicResourceAvailabilityRow[]) : [];
+    return rows.map((row) => ({
+      id: row.id,
+      clinicId: row.clinic_id,
+      name: row.name,
+      resourceType: row.resource_type,
+      capacity: row.capacity,
+      displayOrder: row.display_order,
+      isActive: row.is_active,
+      notes: row.notes ?? null,
+      isOccupied: row.is_occupied,
+    }));
+  }
+
+  /** Clinic queue config (grace/overflow/capacity) resolved from a staff id. */
+  async getClinicQueueConfigByStaffId(staffId: string): Promise<ClinicQueueConfig | null> {
+    const { data: staffRecord, error: staffError } = await this.client
+      .from('clinic_staff')
+      .select('clinic_id')
+      .eq('id', staffId)
+      .single();
+
+    if (staffError || !staffRecord?.clinic_id) {
+      this.logInfo('Clinic not found for staff when reading queue config', { staffId });
+      return null;
+    }
+
+    const { data, error } = await this.client
+      .from('clinics')
+      .select('grace_period_minutes, allow_overflow, daily_capacity_limit, settings')
+      .eq('id', staffRecord.clinic_id)
+      .single();
+
+    if (error || !data) {
+      this.logInfo('Clinic queue config not found', { clinicId: staffRecord.clinic_id });
+      return null;
+    }
+
+    return {
+      gracePeriodMinutes: data.grace_period_minutes ?? 15,
+      allowOverflow: data.allow_overflow ?? false,
+      dailyCapacityLimit: data.daily_capacity_limit ?? null,
+      settings: (data.settings as Record<string, unknown> | null) ?? null,
+    };
+  }
+
   async createAbsentPatient(
     appointmentId: string,
     clinicId: string,
@@ -1131,22 +1275,47 @@ export class QueueRepository extends BaseRepository implements IQueueRepository 
   }
 
   /**
-   * Cancel an appointment
+   * Cancel an appointment via the `cancel_appointment` RPC (the production,
+   * RLS-aware path shared with the web UI) and return the updated entry.
    */
-  async cancelAppointment(appointmentId: string, reason?: string): Promise<void> {
-    // Using this.client directly below - no local variable needed
-    const { error } = await this.client
-      .from('appointments')
-      .update({ 
-        status: AppointmentStatus.CANCELLED,
-        notes: reason ? `Cancelled: ${reason}` : 'Cancelled'
-      })
-      .eq('id', appointmentId);
+  async cancelAppointment(appointmentId: string, cancelledBy: string, reason?: string): Promise<QueueEntry> {
+    const { data, error } = await this.client.rpc('cancel_appointment', {
+      p_appointment_id: appointmentId,
+      p_cancelled_by: cancelledBy,
+      p_reason: reason || 'patient_request',
+    });
 
-    if (error) {
-      this.logError('Failed to cancel appointment', new Error(error.message), { appointmentId });
-      throw error;
+    if (error || !data) {
+      this.logError('Failed to cancel appointment via RPC', new Error(error?.message ?? 'No data returned'), { appointmentId, cancelledBy });
+      throw error ?? new Error('Failed to cancel appointment');
     }
+
+    return this.mapToQueueEntry(data as Record<string, unknown>);
+  }
+
+  /**
+   * Check a patient in: present + waiting + checked_in_at stamped.
+   */
+  async checkInPatient(appointmentId: string): Promise<QueueEntry> {
+    const now = new Date().toISOString();
+    const { data, error } = await this.client
+      .from('appointments')
+      .update({
+        status: AppointmentStatus.WAITING,
+        is_present: true,
+        checked_in_at: now,
+        updated_at: now,
+      })
+      .eq('id', appointmentId)
+      .select()
+      .single();
+
+    if (error || !data) {
+      this.logError('Failed to check in patient', new Error(error?.message ?? 'No data returned'), { appointmentId });
+      throw error ?? new Error('Failed to check in patient');
+    }
+
+    return this.mapToQueueEntry(data);
   }
 
   /**

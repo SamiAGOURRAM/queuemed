@@ -16,7 +16,7 @@ const mocks = vi.hoisted(() => ({
   from: vi.fn(),
   channelOn: vi.fn(),
   channelSubscribe: vi.fn(),
-  profileMaybeSingle: vi.fn(),
+  getDisplayNames: vi.fn(),
 }));
 
 vi.mock("react-router-dom", async () => {
@@ -47,6 +47,14 @@ vi.mock("@/services/clinic", () => ({
 vi.mock("@/services/staff", () => ({
   staffService: {
     getStaffByClinic: mocks.getStaffByClinic,
+  },
+}));
+
+vi.mock("@/services/core/coreContainer", () => ({
+  coreContainer: {
+    profile: {
+      getDisplayNames: mocks.getDisplayNames,
+    },
   },
 }));
 
@@ -126,23 +134,7 @@ describe("BookingFlow", () => {
       },
     ]);
 
-    mocks.profileMaybeSingle.mockResolvedValue({
-      data: { full_name: "Dr Sara" },
-    });
-
-    mocks.from.mockImplementation((tableName: string) => {
-      if (tableName !== "profiles") {
-        throw new Error(`Unexpected table query in test: ${tableName}`);
-      }
-
-      return {
-        select: vi.fn(() => ({
-          eq: vi.fn(() => ({
-            maybeSingle: mocks.profileMaybeSingle,
-          })),
-        })),
-      };
-    });
+    mocks.getDisplayNames.mockResolvedValue(new Map([["doctor-user-1", "Dr Sara"]]));
 
     mocks.channelOn.mockReturnValue({
       subscribe: mocks.channelSubscribe,

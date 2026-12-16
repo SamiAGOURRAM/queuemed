@@ -163,7 +163,7 @@ describe('QueueService presence lifecycle', () => {
         expect.objectContaining({ action: QueueActionType.MARK_ABSENT })
       );
       expect(publish).toHaveBeenCalledWith(
-        expect.objectContaining({ eventType: 'queue.patient_marked_absent' })
+        expect.objectContaining({ eventType: 'queue.patient.marked_absent' })
       );
     });
 
@@ -207,7 +207,7 @@ describe('QueueService presence lifecycle', () => {
         expect.objectContaining({ action: QueueActionType.LATE_ARRIVAL, newPosition: 5 })
       );
       expect(publish).toHaveBeenCalledWith(
-        expect.objectContaining({ eventType: 'queue.patient_returned' })
+        expect.objectContaining({ eventType: 'queue.patient.returned' })
       );
     });
 
@@ -263,7 +263,7 @@ describe('QueueService presence lifecycle', () => {
       expect(result?.status).toBe(AppointmentStatus.NO_SHOW);
       expect(repo.markAbsentPatientAutoCancelled).toHaveBeenCalledWith('apt-1');
       expect(publish).toHaveBeenCalledWith(
-        expect.objectContaining({ eventType: 'queue.appointment_status_changed' })
+        expect.objectContaining({ eventType: 'queue.appointment.status_changed' })
       );
     });
 

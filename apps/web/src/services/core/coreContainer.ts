@@ -11,8 +11,15 @@
 import { createServiceContainer } from '@queuemed/core';
 import { supabase } from '@/integrations/supabase/client';
 import { NotificationService } from '../notification/NotificationService';
+import { ChannelRouter } from '../notification/channels/ChannelRouter';
 
 export const coreContainer = createServiceContainer({
   supabaseClient: supabase,
+  // The web INotifier delivery adapter (SMS/WhatsApp/email/push + persistence).
   notifier: new NotificationService(),
+  // The web IRecipientResolver adapter (Supabase contact lookup). Supplying it
+  // wires core's NotificationReactor onto the shared event bus, so queue domain
+  // events produce patient notifications identically for the UI and the AI
+  // agent — closing the agent-parity gap. Decision logic lives in core.
+  recipientResolver: new ChannelRouter(),
 });

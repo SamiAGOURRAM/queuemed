@@ -4,7 +4,7 @@
 
 import type { IPatientRepository } from '../../ports/repositories/IPatientRepository.js';
 import type { ILogger } from '../../ports/logger.js';
-import type { Patient, PatientProfile, QueueEntry, WalkInPatient, FindOrCreatePatientResult } from '../../types.js';
+import type { Patient, PatientProfile, PatientContact, QueueEntry, WalkInPatient, FindOrCreatePatientResult } from '../../types.js';
 import { NotFoundError } from '../../errors.js';
 import { BaseService } from '../BaseService.js';
 
@@ -31,6 +31,20 @@ export class PatientService extends BaseService {
       }
       this.logger.info('Patient fetched');
       return patient;
+    });
+  }
+
+  /**
+   * Resolve the active (non-anonymized) patient record for an app user.
+   * Returns `{ id, displayName }` or null when the user has no patient record
+   * (callers render an empty state, not an error). A blank userId short-circuits.
+   */
+  async getActivePatientByUser(userId: string): Promise<{ id: string; displayName: string | null } | null> {
+    if (!userId?.trim()) return null;
+    return this.executeWithLogging('getActivePatientByUser', {
+      service: 'PatientService',
+    }, async () => {
+      return this.repository.getActiveByUserId(userId);
     });
   }
 
@@ -62,6 +76,23 @@ export class PatientService extends BaseService {
       }
       this.logger.info('Patient profile fetched');
       return profile;
+    });
+  }
+
+  /**
+   * Resolve a patient's reachable contact (phone/email) — linked profile first,
+   * decrypted walk-in contact as fallback. Returns an empty object if neither
+   * is available (callers render a "no contact" state, not an error).
+   */
+  async getPatientContact(patientId: string): Promise<PatientContact> {
+    if (!patientId?.trim()) {
+      return {};
+    }
+    return this.executeWithLogging('getPatientContact', {
+      service: 'PatientService',
+      userId: patientId,
+    }, async () => {
+      return this.repository.getContact(patientId);
     });
   }
 

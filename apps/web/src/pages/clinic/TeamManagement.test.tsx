@@ -7,8 +7,10 @@ import TeamManagement from "./TeamManagement";
 const mocks = vi.hoisted(() => ({
   useAuth: vi.fn(),
   useClinicPermissions: vi.fn(),
-  from: vi.fn(),
-  invoke: vi.fn(),
+  getStaffByClinic: vi.fn(),
+  getProfiles: vi.fn(),
+  getRoleChangeHistory: vi.fn(),
+  sendInvitation: vi.fn(),
   getQueueAssignmentsByClinic: vi.fn(),
   replaceQueueAssignments: vi.fn(),
   updateStaff: vi.fn(),
@@ -25,22 +27,27 @@ vi.mock("@/hooks/useClinicPermissions", () => ({
   useClinicPermissions: mocks.useClinicPermissions,
 }));
 
-vi.mock("@/integrations/supabase/client", () => ({
-  supabase: {
-    from: mocks.from,
-    functions: {
-      invoke: mocks.invoke,
-    },
-  },
-}));
-
 vi.mock("@/services/staff", () => ({
   staffService: {
+    getStaffByClinic: mocks.getStaffByClinic,
     getQueueAssignmentsByClinic: mocks.getQueueAssignmentsByClinic,
     replaceQueueAssignments: mocks.replaceQueueAssignments,
     updateStaff: mocks.updateStaff,
     removeStaff: mocks.removeStaff,
     addStaff: mocks.addStaff,
+  },
+}));
+
+vi.mock("@/services/invitation", () => ({
+  invitationService: {
+    sendInvitation: mocks.sendInvitation,
+  },
+}));
+
+vi.mock("@/services/core/coreContainer", () => ({
+  coreContainer: {
+    profile: { getProfiles: mocks.getProfiles },
+    audit: { getRoleChangeHistory: mocks.getRoleChangeHistory },
   },
 }));
 
@@ -81,6 +88,15 @@ vi.mock("@/components/ui/select", () => ({
   SelectValue: ({ placeholder }: { placeholder?: string }) => <span>{placeholder}</span>,
 }));
 
+// Build a camelCase StaffProfile-shaped record (only the fields the page reads).
+const staff = (id: string, userId: string, role: string) => ({
+  id, clinicId: "clinic-1", userId, role, isActive: true,
+});
+
+const profile = (userId: string, fullName: string, email: string) => ({
+  userId, fullName, email, phoneNumber: null,
+});
+
 describe("TeamManagement queue assignments", () => {
   beforeEach(() => {
     vi.clearAllMocks();
@@ -92,97 +108,26 @@ describe("TeamManagement queue assignments", () => {
     mocks.useClinicPermissions.mockReturnValue({
       clinic: {
         id: "clinic-1",
-        owner_id: "owner-user-1",
+        ownerId: "owner-user-1",
         settings: {},
       },
       loading: false,
       can: (permission: string) => ["manage_team", "manage_roles", "view_team"].includes(permission),
     });
 
-    mocks.from.mockImplementation((table: string) => {
-      if (table === "clinic_staff") {
-        return {
-          select: () => ({
-            eq: () =>
-              Promise.resolve({
-                data: [
-                  {
-                    id: "staff-doc-1",
-                    clinic_id: "clinic-1",
-                    user_id: "doctor-user-1",
-                    role: "doctor",
-                    is_active: true,
-                  },
-                  {
-                    id: "staff-doc-2",
-                    clinic_id: "clinic-1",
-                    user_id: "doctor-user-2",
-                    role: "doctor",
-                    is_active: true,
-                  },
-                  {
-                    id: "staff-reception",
-                    clinic_id: "clinic-1",
-                    user_id: "reception-user-1",
-                    role: "staff",
-                    is_active: true,
-                  },
-                ],
-                error: null,
-              }),
-          }),
-        };
-      }
+    mocks.getStaffByClinic.mockResolvedValue([
+      staff("staff-doc-1", "doctor-user-1", "doctor"),
+      staff("staff-doc-2", "doctor-user-2", "doctor"),
+      staff("staff-reception", "reception-user-1", "staff"),
+    ]);
 
-      if (table === "profiles") {
-        return {
-          select: () => ({
-            in: () =>
-              Promise.resolve({
-                data: [
-                  {
-                    id: "doctor-user-1",
-                    full_name: "Dr. One",
-                    email: "doc1@clinic.test",
-                    phone_number: null,
-                  },
-                  {
-                    id: "doctor-user-2",
-                    full_name: "Dr. Two",
-                    email: "doc2@clinic.test",
-                    phone_number: null,
-                  },
-                  {
-                    id: "reception-user-1",
-                    full_name: "Reception Staff",
-                    email: "staff@clinic.test",
-                    phone_number: null,
-                  },
-                ],
-                error: null,
-              }),
-          }),
-        };
-      }
+    mocks.getProfiles.mockResolvedValue(new Map([
+      ["doctor-user-1", profile("doctor-user-1", "Dr. One", "doc1@clinic.test")],
+      ["doctor-user-2", profile("doctor-user-2", "Dr. Two", "doc2@clinic.test")],
+      ["reception-user-1", profile("reception-user-1", "Reception Staff", "staff@clinic.test")],
+    ]));
 
-      if (table === "clinics") {
-        return {
-          update: () => ({
-            eq: () => ({
-              select: () => ({
-                single: () => Promise.resolve({ data: null, error: null }),
-              }),
-            }),
-          }),
-        };
-      }
-
-      return {
-        select: () => ({
-          eq: () => Promise.resolve({ data: [], error: null }),
-        }),
-      };
-    });
+    mocks.getRoleChangeHistory.mockResolvedValue([]);
 
     mocks.getQueueAssignmentsByClinic.mockResolvedValue({
       "staff-reception": ["staff-doc-1"],
@@ -224,77 +169,15 @@ describe("TeamManagement queue assignments", () => {
   });
 
   it("shows clinic owner as owner-first even with doctor clinical role", async () => {
-    mocks.from.mockImplementation((table: string) => {
-      if (table === "clinic_staff") {
-        return {
-          select: () => ({
-            eq: () =>
-              Promise.resolve({
-                data: [
-                  {
-                    id: "staff-owner",
-                    clinic_id: "clinic-1",
-                    user_id: "owner-user-1",
-                    role: "doctor",
-                    is_active: true,
-                  },
-                  {
-                    id: "staff-doc-1",
-                    clinic_id: "clinic-1",
-                    user_id: "doctor-user-1",
-                    role: "doctor",
-                    is_active: true,
-                  },
-                ],
-                error: null,
-              }),
-          }),
-        };
-      }
+    mocks.getStaffByClinic.mockResolvedValue([
+      staff("staff-owner", "owner-user-1", "doctor"),
+      staff("staff-doc-1", "doctor-user-1", "doctor"),
+    ]);
 
-      if (table === "profiles") {
-        return {
-          select: () => ({
-            in: () =>
-              Promise.resolve({
-                data: [
-                  {
-                    id: "owner-user-1",
-                    full_name: "Clinic Owner",
-                    email: "owner@clinic.test",
-                    phone_number: null,
-                  },
-                  {
-                    id: "doctor-user-1",
-                    full_name: "Dr. One",
-                    email: "doc1@clinic.test",
-                    phone_number: null,
-                  },
-                ],
-                error: null,
-              }),
-          }),
-        };
-      }
-
-      if (table === "clinics") {
-        return {
-          update: () => ({
-            eq: () => ({
-              select: () => ({
-                single: () => Promise.resolve({ data: null, error: null }),
-              }),
-            }),
-          }),
-        };
-      }
-
-      return {
-        select: () => ({
-          eq: () => Promise.resolve({ data: [], error: null }),
-        }),
-      };
-    });
+    mocks.getProfiles.mockResolvedValue(new Map([
+      ["owner-user-1", profile("owner-user-1", "Clinic Owner", "owner@clinic.test")],
+      ["doctor-user-1", profile("doctor-user-1", "Dr. One", "doc1@clinic.test")],
+    ]));
 
     mocks.getQueueAssignmentsByClinic.mockResolvedValue({});
 

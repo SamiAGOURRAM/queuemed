@@ -1,7 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { eventBus } from '../shared/events/EventBus';
 import { NoShowDetectorService } from './NoShowDetectorService';
-import { QueueRepository } from './repositories/QueueRepository';
 import { QueueService } from './QueueService';
 import { GapManagerService } from './GapManagerService';
 import { QueueEventType } from './events/QueueEvents';
@@ -32,7 +31,9 @@ describe('NoShowDetectorService', () => {
 
     handleGapSpy = vi.spyOn(GapManagerService.prototype, 'handleGap').mockResolvedValue();
 
-    const mockRepository: Partial<QueueRepository> = {
+    // The detector reads absences through core (coreContainer.queue); inject a
+    // mock AbsenceReader (the two reads it needs) instead.
+    const mockAbsenceReader = {
       getAbsentPatients,
       getPendingGraceExpiries,
     };
@@ -42,7 +43,7 @@ describe('NoShowDetectorService', () => {
     };
 
     service = new NoShowDetectorService(
-      mockRepository as QueueRepository,
+      mockAbsenceReader,
       mockQueueService as QueueService
     );
   });

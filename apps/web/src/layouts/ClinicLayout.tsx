@@ -1,7 +1,8 @@
 import { useEffect, useState, useCallback, type FormEvent } from "react";
 import { Outlet, useNavigate, useLocation } from "react-router-dom";
 import { useAuth } from "@/hooks/useAuth";
-import { supabase } from "@/integrations/supabase/client";
+import { coreContainer } from "@/services/core/coreContainer";
+import type { Clinic } from "@queuemed/core";
 import { logger } from "@/services/shared/logging/Logger";
 import { Avatar, AvatarFallback, AvatarImage } from "@/components/ui/avatar";
 import {
@@ -33,13 +34,11 @@ import {
 } from "lucide-react";
 import { useTheme } from "next-themes";
 import { cn } from "@/lib/utils";
-import type { Database } from "@/integrations/supabase/types";
 import { useClinicPermissions } from "@/hooks/useClinicPermissions";
 import type { ClinicPermissionKey } from "@/lib/clinicRolePermissions";
 import { toast } from "@/hooks/use-toast";
 import { useTranslation } from "react-i18next";
 
-type ClinicRow = Database["public"]["Tables"]["clinics"]["Row"];
 
 export default function ClinicLayout() {
   // ===== ALL HOOKS PRESERVED IN EXACT ORDER =====
@@ -49,7 +48,7 @@ export default function ClinicLayout() {
   const { t } = useTranslation();
   const navigate = useNavigate();
   const location = useLocation();
-  const [clinic, setClinic] = useState<ClinicRow | null>(null);
+  const [clinic, setClinic] = useState<Clinic | null>(null);
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
   const [mobileOpen, setMobileOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
@@ -77,57 +76,26 @@ export default function ClinicLayout() {
     }
 
     try {
-      let query = supabase.from("clinics").select("*");
+      let resolvedClinic: Clinic | null = null;
 
       if (isClinicOwner) {
         logger.debug("User is clinic owner, fetching clinic by owner_id", { userId: user?.id });
-        query = query.eq("owner_id", user?.id);
+        const ownerClinics = await coreContainer.clinic.getClinicsByOwner(user?.id ?? "");
+        resolvedClinic = ownerClinics[0] ?? null;
       } else if (isStaff) {
-        const { data: staffData, error: staffError } = await supabase
-          .from("clinic_staff")
-          .select("clinic_id")
-          .eq("user_id", user?.id)
-          .maybeSingle();
-
-        if (staffError) {
-          const is406Error = staffError.code === 'PGRST116' ||
-                            staffError.message?.includes('406') ||
-                            staffError.message?.includes('Not Acceptable') ||
-                            staffError.message?.includes('application/vnd.pgrst.object');
-
-          if (is406Error) {
-            logger.error("RLS policy blocking clinic_staff access or format mismatch", staffError, { userId: user?.id });
-            return;
-          }
-          logger.error("Error fetching clinic_staff", staffError, { userId: user?.id });
-          return;
-        }
-
-        if (staffData) {
-          query = query.eq("id", staffData.clinic_id);
-        } else {
+        const staff = await coreContainer.staff.getStaffByUser(user?.id ?? "");
+        if (!staff) {
           logger.warn("Staff user has no clinic_staff record", { userId: user?.id });
           return;
         }
-      }
-
-      const { data, error } = await query.maybeSingle();
-
-      if (error) {
-        const is406Error = error.code === 'PGRST116' ||
-                          error.message?.includes('406') ||
-                          error.message?.includes('Not Acceptable') ||
-                          error.message?.includes('application/vnd.pgrst.object');
-
-        if (is406Error) {
-          logger.error("RLS policy blocking clinic access or format mismatch", error, { userId: user?.id, isClinicOwner, isStaff });
-        } else {
-          logger.error("Error fetching clinic", error, { userId: user?.id, isClinicOwner });
+        try {
+          resolvedClinic = await coreContainer.clinic.getClinic(staff.clinicId);
+        } catch {
+          resolvedClinic = null;
         }
-        return;
       }
 
-      setClinic(data || null);
+      setClinic(resolvedClinic);
     } catch (error) {
       logger.error("Error fetching clinic", error instanceof Error ? error : new Error(String(error)), { userId: user?.id, isClinicOwner });
     }

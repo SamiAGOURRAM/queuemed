@@ -12,6 +12,8 @@
 export * from './logger.js';
 export * from './eventBus.js';
 export * from './notifier.js';
+export * from './recipientResolver.js';
+export * from './mlApiClient.js';
 
 // Repository ports — true hexagonal ports for data access.
 // Swap implementations by writing a new adapter (no business-logic changes).

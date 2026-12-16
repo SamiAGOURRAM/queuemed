@@ -9,7 +9,7 @@
  *
  * Fire-and-forget: a notification never blocks or fails a booking.
  */
-import { APPOINTMENT_BOOKED_EVENT, type DomainEvent, type NotifyChannel } from '@queuemed/core';
+import { APPOINTMENT_BOOKED_EVENT, type DomainEvent } from '@queuemed/core';
 import { coreContainer } from '../../core/coreContainer';
 import { ChannelRouter } from '../channels/ChannelRouter';
 import { NotificationType } from '../models/NotificationModels';
@@ -18,7 +18,7 @@ import { logger } from '../../shared/logging/Logger';
 const channelRouter = new ChannelRouter();
 
 /**
- * Whether the SMS/notification provider is configured. Mirrors QueueEventHandlers:
+ * Whether the SMS/notification provider is configured. Mirrors the core reactor:
  * when disabled, confirmations are skipped with a single warning rather than
  * attempting delivery and retrying into provider errors.
  */
@@ -58,7 +58,7 @@ export async function handleAppointmentBooked(event: DomainEvent): Promise<void>
       clinicId: (event.clinicId as string) ?? '',
       patientId,
       appointmentId,
-      channel: route.channel as NotifyChannel,
+      channel: route.channel,
       type: NotificationType.APPOINTMENT_CONFIRMED,
       phoneNumber: route.phoneNumber,
       email: route.email,

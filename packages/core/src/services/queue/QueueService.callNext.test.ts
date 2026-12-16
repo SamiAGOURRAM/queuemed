@@ -45,18 +45,25 @@ interface RepoOverrides {
   schedule?: QueueEntry[];
   mode?: QueueMode | null;
   latest?: QueueEntry | null;
-  called?: QueueEntry;
+  called?: QueueEntry | null;
   overrideRejects?: boolean;
 }
 
 function makeRepo(o: RepoOverrides = {}) {
   return {
-    getQueueEntries: vi.fn().mockResolvedValue(o.schedule ?? [makeEntry()]),
-    getEffectiveQueueMode: vi.fn().mockResolvedValue(o.mode ?? QueueMode.SLOTTED),
+    // Scope-aware schedule read (clinic-wide vs provider) + queue mode in one call.
+    getDailySchedule: vi.fn().mockResolvedValue({
+      queue_mode: o.mode ?? QueueMode.SLOTTED,
+      schedule: o.schedule ?? [makeEntry()],
+    }),
     getQueueEntry: vi.fn().mockResolvedValue(o.latest === undefined ? makeEntry() : o.latest),
-    callPatient: vi
+    // Default (no resource) call path: returns the entry, or null on a concurrent change.
+    callPatientIfPresent: vi
       .fn()
-      .mockResolvedValue(o.called ?? makeEntry({ status: AppointmentStatus.IN_PROGRESS })),
+      .mockResolvedValue(o.called === undefined ? makeEntry({ status: AppointmentStatus.IN_PROGRESS }) : o.called),
+    assignResourceAndCallPatient: vi
+      .fn()
+      .mockResolvedValue(makeEntry({ status: AppointmentStatus.IN_PROGRESS })),
     createQueueOverride: o.overrideRejects
       ? vi.fn().mockRejectedValue(new Error('audit boom'))
       : vi.fn().mockResolvedValue(undefined),
@@ -76,7 +83,7 @@ describe('QueueService.callNextPatient', () => {
     const result = await service.callNextPatient(DTO);
 
     expect(result.status).toBe(AppointmentStatus.IN_PROGRESS);
-    expect(repo.callPatient).toHaveBeenCalledWith('apt-1', 'staff-1');
+    expect(repo.callPatientIfPresent).toHaveBeenCalledWith('apt-1', expect.any(String), 'staff-1');
     expect(repo.createQueueOverride).toHaveBeenCalledWith(
       expect.objectContaining({ action: QueueActionType.CALL_PRESENT, performedBy: 'staff-1' })
     );
@@ -87,7 +94,7 @@ describe('QueueService.callNextPatient', () => {
     const service = new QueueService(repo, new NoOpEventBus(), logger);
 
     await expect(service.callNextPatient(DTO)).rejects.toThrow(NotFoundError);
-    expect(repo.callPatient).not.toHaveBeenCalled();
+    expect(repo.callPatientIfPresent).not.toHaveBeenCalled();
   });
 
   it('enforces the presence guard if the patient is no longer present on re-fetch (race)', async () => {
@@ -98,7 +105,7 @@ describe('QueueService.callNextPatient', () => {
     const service = new QueueService(repo, new NoOpEventBus(), logger);
 
     await expect(service.callNextPatient(DTO)).rejects.toThrow(BusinessRuleError);
-    expect(repo.callPatient).not.toHaveBeenCalled();
+    expect(repo.callPatientIfPresent).not.toHaveBeenCalled();
   });
 
   it('throws ConflictError when the status did not transition to in-progress', async () => {
@@ -115,6 +122,6 @@ describe('QueueService.callNextPatient', () => {
     const result = await service.callNextPatient(DTO);
 
     expect(result.status).toBe(AppointmentStatus.IN_PROGRESS);
-    expect(repo.callPatient).toHaveBeenCalled();
+    expect(repo.callPatientIfPresent).toHaveBeenCalled();
   });
 });

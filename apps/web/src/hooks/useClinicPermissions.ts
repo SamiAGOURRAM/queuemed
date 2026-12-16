@@ -1,33 +1,23 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { useAuth } from "@/hooks/useAuth";
-import { supabase } from "@/integrations/supabase/client";
-import type { Database } from "@/integrations/supabase/types";
+import { coreContainer } from "@/services/core/coreContainer";
+import type { Clinic, StaffProfile } from "@queuemed/core";
 import { logger } from "@/services/shared/logging/Logger";
 import {
-  CLINIC_PERMISSION_LABELS,
   getRoleLabel,
   getRolePermissions,
   normalizeRoleKey,
   parseClinicRoleDefinitions,
+  NO_PERMISSIONS,
   type ClinicPermissionKey,
   type ClinicRoleDefinition,
   type ClinicRolePermissions,
 } from "@/lib/clinicRolePermissions";
 
-type ClinicRow = Database["public"]["Tables"]["clinics"]["Row"];
-type ClinicStaffRow = Database["public"]["Tables"]["clinic_staff"]["Row"];
+// Deny-all baseline (SSOT in the role-permissions lib).
+const EMPTY_PERMISSIONS: ClinicRolePermissions = NO_PERMISSIONS;
 
-type UserRoleRow = Database["public"]["Tables"]["user_roles"]["Row"];
-
-const EMPTY_PERMISSIONS: ClinicRolePermissions = Object.keys(CLINIC_PERMISSION_LABELS).reduce(
-  (acc, permissionKey) => {
-    acc[permissionKey as ClinicPermissionKey] = false;
-    return acc;
-  },
-  {} as ClinicRolePermissions
-);
-
-function readClinicSettings(settings: ClinicRow["settings"]): Record<string, unknown> {
+function readClinicSettings(settings: Clinic["settings"]): Record<string, unknown> {
   if (!settings || typeof settings !== "object" || Array.isArray(settings)) {
     return {};
   }
@@ -37,13 +27,13 @@ function readClinicSettings(settings: ClinicRow["settings"]): Record<string, unk
 
 export interface ClinicPermissionContext {
   loading: boolean;
-  clinic: ClinicRow | null;
+  clinic: Clinic | null;
   clinicId: string | null;
   roleKey: string | null;
   roleLabel: string;
   joinedAt: string | null;
   isClinicOwnerAtClinic: boolean;
-  staffProfile: ClinicStaffRow | null;
+  staffProfile: StaffProfile | null;
   roleDefinitions: ClinicRoleDefinition[];
   permissions: ClinicRolePermissions;
   error: string | null;
@@ -56,8 +46,8 @@ export function useClinicPermissions(): ClinicPermissionContext {
   const { user, loading: authLoading } = useAuth();
 
   const [loading, setLoading] = useState(true);
-  const [clinic, setClinic] = useState<ClinicRow | null>(null);
-  const [staffProfile, setStaffProfile] = useState<ClinicStaffRow | null>(null);
+  const [clinic, setClinic] = useState<Clinic | null>(null);
+  const [staffProfile, setStaffProfile] = useState<StaffProfile | null>(null);
   const [roleDefinitions, setRoleDefinitions] = useState<ClinicRoleDefinition[]>([]);
   const [permissions, setPermissions] = useState<ClinicRolePermissions>(EMPTY_PERMISSIONS);
   const [roleKey, setRoleKey] = useState<string | null>(null);
@@ -92,22 +82,18 @@ export function useClinicPermissions(): ClinicPermissionContext {
     setError(null);
 
     try {
-      const [ownerClinicResult, staffResult] = await Promise.all([
-        supabase.from("clinics").select("*").eq("owner_id", user.id).maybeSingle(),
-        supabase.from("clinic_staff").select("*").eq("user_id", user.id).eq("is_active", true).maybeSingle(),
+      const [ownerClinics, activeStaff] = await Promise.all([
+        coreContainer.clinic.getClinicsByOwner(user.id),
+        coreContainer.staff.getActiveStaffByUser(user.id),
       ]);
 
-      const ownerClinic = (ownerClinicResult.data || null) as ClinicRow | null;
-      const activeStaff = (staffResult.data || null) as ClinicStaffRow | null;
-
-      let activeClinic: ClinicRow | null = ownerClinic;
-      if (!activeClinic && activeStaff?.clinic_id) {
-        const { data: clinicByStaff } = await supabase
-          .from("clinics")
-          .select("*")
-          .eq("id", activeStaff.clinic_id)
-          .maybeSingle();
-        activeClinic = (clinicByStaff || null) as ClinicRow | null;
+      let activeClinic: Clinic | null = ownerClinics[0] ?? null;
+      if (!activeClinic && activeStaff?.clinicId) {
+        try {
+          activeClinic = await coreContainer.clinic.getClinic(activeStaff.clinicId);
+        } catch {
+          activeClinic = null;
+        }
       }
 
       if (!activeClinic) {
@@ -124,28 +110,43 @@ export function useClinicPermissions(): ClinicPermissionContext {
 
       const clinicSettings = readClinicSettings(activeClinic.settings);
       const parsedRoleDefinitions = parseClinicRoleDefinitions(clinicSettings);
-      const isClinicOwnerAtClinic = activeClinic.owner_id === user.id;
+      const isClinicOwnerAtClinic = activeClinic.ownerId === user.id;
+      // No silent default: a staff member's role is NOT NULL at the data layer,
+      // so an empty/unresolved role is a discrepancy — resolve it honestly and
+      // let getRolePermissions fail closed (deny) rather than assume "staff".
       const resolvedRoleKey = isClinicOwnerAtClinic
         ? "clinic_owner"
-        : normalizeRoleKey(activeStaff?.role || "staff");
+        : normalizeRoleKey(activeStaff?.role ?? "");
       const resolvedPermissions = getRolePermissions(
         resolvedRoleKey,
         parsedRoleDefinitions,
         isClinicOwnerAtClinic
       );
 
-      let resolvedJoinedAt = activeStaff?.created_at || null;
-      if (!resolvedJoinedAt) {
-        const { data: roleMembership } = await supabase
-          .from("user_roles")
-          .select("created_at")
-          .eq("user_id", user.id)
-          .eq("clinic_id", activeClinic.id)
-          .order("created_at", { ascending: true })
-          .limit(1)
-          .maybeSingle();
+      // Surface a bad-data discrepancy loudly: a non-owner member whose role
+      // resolves to no known definition gets zero permissions (fail closed) and
+      // an error, so it's caught early instead of silently granting access.
+      if (!isClinicOwnerAtClinic) {
+        const roleIsKnown = parsedRoleDefinitions.some((def) => def.key === resolvedRoleKey);
+        if (!roleIsKnown) {
+          logger.error(
+            "Clinic member has an unrecognized or missing role; denying permissions",
+            new Error("Unresolved clinic role"),
+            { userId: user.id, clinicId: activeClinic.id, role: activeStaff?.role ?? null }
+          );
+          setError("Your clinic role could not be resolved. Contact your clinic administrator.");
+        }
+      }
 
-        resolvedJoinedAt = (roleMembership as UserRoleRow | null)?.created_at || activeClinic.created_at;
+      let resolvedJoinedAt = activeStaff?.createdAt
+        ? new Date(activeStaff.createdAt).toISOString()
+        : null;
+      if (!resolvedJoinedAt) {
+        const membershipJoinedAt = await coreContainer.clinic.getMembershipJoinedAt(
+          user.id,
+          activeClinic.id
+        );
+        resolvedJoinedAt = membershipJoinedAt || activeClinic.createdAt;
       }
 
       setClinic(activeClinic);

@@ -23,9 +23,13 @@ import {
   type EndQueueBreakDTO,
   type UpdateAppointmentPaymentDTO,
   type PublicQueueStatus,
+  type AbsentPatient,
+  type ClinicResourceAvailability,
+  type ClinicQueueConfig,
 } from '../../types.js';
 import { NotFoundError, BusinessRuleError, ConflictError, ValidationError } from '../../errors.js';
 import { QueueStrategyFactory } from './strategies/QueueStrategy.js';
+import { QueueEventType } from '../../events/queueEvents.js';
 import { BaseService } from '../BaseService.js';
 
 export class QueueService extends BaseService {
@@ -79,6 +83,18 @@ export class QueueService extends BaseService {
         throw new NotFoundError('Appointment', appointmentId);
       }
       return entry;
+    });
+  }
+
+  /** Reason-for-visit + notes for an appointment (presentation detail read). */
+  async getAppointmentMeta(
+    appointmentId: string,
+  ): Promise<{ reasonForVisit?: string; notes?: string }> {
+    return this.executeWithLogging('getAppointmentMeta', {
+      service: 'QueueService',
+      appointmentId,
+    }, async () => {
+      return this.repository.getAppointmentMeta(appointmentId);
     });
   }
 
@@ -167,6 +183,50 @@ export class QueueService extends BaseService {
     });
   }
 
+  /** Absent records for a clinic within a marked-absent date range. */
+  async getAbsentPatients(
+    clinicId: string,
+    startDate: string,
+    endDate: string,
+  ): Promise<AbsentPatient[]> {
+    return this.executeWithLogging('getAbsentPatients', {
+      service: 'QueueService',
+      clinicId,
+    }, async () => {
+      return this.repository.getAbsentPatients(clinicId, startDate, endDate);
+    });
+  }
+
+  /** Absent records whose grace period has expired and are still unresolved. */
+  async getPendingGraceExpiries(referenceTime: Date, clinicId?: string): Promise<AbsentPatient[]> {
+    return this.executeWithLogging('getPendingGraceExpiries', {
+      service: 'QueueService',
+      clinicId,
+    }, async () => {
+      return this.repository.getPendingGraceExpiries(referenceTime, clinicId);
+    });
+  }
+
+  /** Bookable resources for a clinic with current occupancy. */
+  async getAvailableClinicResources(clinicId: string): Promise<ClinicResourceAvailability[]> {
+    return this.executeWithLogging('getAvailableClinicResources', {
+      service: 'QueueService',
+      clinicId,
+    }, async () => {
+      return this.repository.getAvailableClinicResources(clinicId);
+    });
+  }
+
+  /** Clinic queue config (grace/overflow/capacity) resolved from a staff id. */
+  async getClinicQueueConfigByStaffId(staffId: string): Promise<ClinicQueueConfig | null> {
+    return this.executeWithLogging('getClinicQueueConfigByStaffId', {
+      service: 'QueueService',
+      staffId,
+    }, async () => {
+      return this.repository.getClinicQueueConfigByStaffId(staffId);
+    });
+  }
+
   /**
    * Create a new appointment (walk-in or booked). SSOT shared by the web UI and
    * the AI agent: validates start/end + past-date (relaxed for walk-ins), creates
@@ -192,13 +252,16 @@ export class QueueService extends BaseService {
 
       await this.eventBus.publish({
         eventId: this.eventBus.generateEventId(),
-        eventType: 'queue.patient_added',
+        eventType: QueueEventType.PATIENT_ADDED_TO_QUEUE,
         timestamp: new Date(),
         clinicId: entry.clinicId,
         payload: {
           appointmentId: entry.id,
           patientId: entry.patientId,
+          clinicId: entry.clinicId,
           queuePosition: entry.queuePosition,
+          appointmentDate: entry.appointmentDate.toISOString().slice(0, 10),
+          scheduledTime: entry.scheduledTime,
         },
       });
 
@@ -219,22 +282,31 @@ export class QueueService extends BaseService {
       date: dto.appointmentDate,
     }, async () => {
       // SSOT for "call next patient" — shared by the web UI and the AI agent.
-      // Selects the next patient by the clinic's queue mode (ported QueueStrategy),
-      // enforces the presence guard, then transitions via the real
-      // assign_resource_and_call_patient RPC.
-      const [schedule, mode] = await Promise.all([
-        this.repository.getQueueEntries(dto.clinicId, dto.appointmentDate),
-        this.repository.getEffectiveQueueMode(dto.clinicId, dto.appointmentDate),
-      ]);
+      // Scope-aware (clinic-wide vs provider) selection via the daily-schedule
+      // RPC + the clinic's queue mode (ported QueueStrategy), then the presence +
+      // staff-scope guards, then a resource-aware transition. `performedBy`
+      // defaults to staffId so the agent (which omits it) audits as the staff.
+      const performedBy = dto.performedBy ?? dto.staffId;
+      if (!performedBy) {
+        throw new ValidationError('A staff id or performedBy is required to call the next patient.');
+      }
 
-      const strategy = QueueStrategyFactory.getStrategy(mode ?? QueueMode.SLOTTED);
-      const result = await strategy.getNextPatient(schedule, {
+      const scheduleData = await this.repository.getDailySchedule(
+        dto.staffId,
+        dto.appointmentDate,
+        dto.useClinicWide ?? true,
+        dto.allowedStaffIds,
+        dto.clinicId,
+      );
+
+      const strategy = QueueStrategyFactory.getStrategy(scheduleData.queue_mode ?? QueueMode.SLOTTED);
+      const result = await strategy.getNextPatient(scheduleData.schedule, {
         currentTime: new Date(),
         clinicId: dto.clinicId,
         staffId: dto.staffId,
       });
 
-      if (!result || result.type === 'waitlist') {
+      if (!result || result.type === 'waitlist' || !result.patient?.id) {
         throw new NotFoundError('No patients present and waiting in queue');
       }
 
@@ -243,6 +315,7 @@ export class QueueService extends BaseService {
       if (!latest) {
         throw new NotFoundError('Appointment', result.patient.id);
       }
+      this.assertEntryWithinStaffScope(latest, dto.allowedStaffIds);
       if (!latest.isPresent) {
         throw new BusinessRuleError(
           `Patient "${latest.patient?.fullName ?? 'Unknown'}" is not physically present. ` +
@@ -251,7 +324,25 @@ export class QueueService extends BaseService {
         );
       }
 
-      const updated = await this.repository.callPatient(latest.id, dto.staffId);
+      const now = new Date().toISOString();
+      const updated = dto.resourceId
+        ? await this.repository.assignResourceAndCallPatient(latest.id, dto.resourceId, performedBy)
+        : await this.repository.callPatientIfPresent(latest.id, now, performedBy);
+
+      if (!updated) {
+        const current = await this.repository.getQueueEntry(latest.id);
+        if (current && !current.isPresent) {
+          throw new BusinessRuleError(
+            `Patient "${current.patient?.fullName ?? 'Unknown'}" is not physically present. ` +
+            `Mark them present, wait for the grace period, or mark them absent.`,
+            'patient_not_present',
+          );
+        }
+        throw new ConflictError(
+          `Failed to call patient — appointment status changed concurrently to "${current?.status ?? 'unknown'}". Please refresh and try again.`
+        );
+      }
+
       if (updated.status !== AppointmentStatus.IN_PROGRESS) {
         throw new ConflictError(
           `Failed to call patient — appointment status changed concurrently to "${updated.status}". Please refresh and try again.`
@@ -265,7 +356,7 @@ export class QueueService extends BaseService {
           clinicId: dto.clinicId,
           appointmentId: latest.id,
           action: QueueActionType.CALL_PRESENT,
-          performedBy: dto.staffId,
+          performedBy,
           previousPosition: latest.queuePosition,
           newPosition: latest.queuePosition,
         });
@@ -278,13 +369,13 @@ export class QueueService extends BaseService {
 
       await this.eventBus.publish({
         eventId: this.eventBus.generateEventId(),
-        eventType: 'queue.patient_called',
+        eventType: QueueEventType.PATIENT_CALLED,
         timestamp: new Date(),
         clinicId: dto.clinicId,
         payload: {
           appointmentId: updated.id,
           patientId: updated.patientId,
-          staffId: dto.staffId,
+          staffId: performedBy,
           queuePosition: updated.queuePosition,
         },
       });
@@ -401,7 +492,7 @@ export class QueueService extends BaseService {
 
       await this.eventBus.publish({
         eventId: this.eventBus.generateEventId(),
-        eventType: 'queue.patient_called',
+        eventType: QueueEventType.PATIENT_CALLED,
         timestamp: new Date(),
         clinicId: callableEntry.clinicId,
         payload: {
@@ -441,17 +532,91 @@ export class QueueService extends BaseService {
   }
 
   /**
-   * Cancel an appointment
+   * Check a patient in (present + waiting). SSOT shared by the web UI and the AI
+   * agent: enforces staff-scope + a status guard, then stamps via the repository
+   * and publishes a checked-in event.
    */
-  async cancelAppointment(appointmentId: string, reason?: string): Promise<void> {
-    return this.executeVoid('cancelAppointment', {
+  async checkInPatient(
+    appointmentId: string,
+    performedBy?: string,
+    allowedStaffIds?: string[],
+  ): Promise<QueueEntry> {
+    return this.executeWithLogging('checkInPatient', {
       service: 'QueueService',
+      useCase: 'queue::checkIn',
+      appointmentId,
+    }, async () => {
+      const existing = await this.repository.getQueueEntry(appointmentId);
+      if (!existing) {
+        throw new NotFoundError('Appointment', appointmentId);
+      }
+      this.assertEntryWithinStaffScope(existing, allowedStaffIds);
+
+      if (existing.status === AppointmentStatus.COMPLETED || existing.status === AppointmentStatus.CANCELLED) {
+        throw new BusinessRuleError('Cannot check in a completed or cancelled appointment.', 'invalid_status');
+      }
+
+      const entry = await this.repository.checkInPatient(appointmentId);
+
+      await this.eventBus.publish({
+        eventId: this.eventBus.generateEventId(),
+        eventType: QueueEventType.PATIENT_CHECKED_IN,
+        timestamp: new Date(),
+        clinicId: entry.clinicId,
+        payload: {
+          appointmentId: entry.id,
+          patientId: entry.patientId,
+          performedBy: performedBy ?? null,
+          queuePosition: entry.queuePosition,
+        },
+      });
+
+      this.logger.info('Patient checked in', { appointmentId: entry.id });
+      return entry;
+    });
+  }
+
+  /**
+   * Cancel an appointment. SSOT shared by the web UI and the AI agent: guards
+   * (cannot cancel completed/cancelled), cancels via the RLS-aware
+   * `cancel_appointment` RPC, then publishes a status-changed event.
+   */
+  async cancelAppointment(appointmentId: string, cancelledBy: string, reason?: string): Promise<QueueEntry> {
+    return this.executeWithLogging('cancelAppointment', {
+      service: 'QueueService',
+      useCase: 'queue::cancel',
       appointmentId,
       reason,
     }, async () => {
-      this.logger.info('Cancelling appointment');
-      await this.repository.cancelAppointment(appointmentId, reason);
-      this.logger.info('Appointment cancelled');
+      const existing = await this.repository.getQueueEntry(appointmentId);
+      if (!existing) {
+        throw new NotFoundError('Appointment', appointmentId);
+      }
+      if (existing.status === AppointmentStatus.COMPLETED) {
+        throw new BusinessRuleError('Cannot cancel a completed appointment', 'invalid_status');
+      }
+      if (existing.status === AppointmentStatus.CANCELLED) {
+        throw new BusinessRuleError('Appointment is already cancelled', 'invalid_status');
+      }
+
+      const updated = await this.repository.cancelAppointment(appointmentId, cancelledBy, reason);
+
+      await this.eventBus.publish({
+        eventId: this.eventBus.generateEventId(),
+        eventType: QueueEventType.APPOINTMENT_STATUS_CHANGED,
+        timestamp: new Date(),
+        clinicId: updated.clinicId,
+        payload: {
+          appointmentId: updated.id,
+          patientId: updated.patientId,
+          previousStatus: existing.status,
+          newStatus: updated.status,
+          performedBy: cancelledBy,
+        },
+      });
+
+      this.logger.info('Appointment cancelled', { appointmentId: updated.id });
+      return updated;
     });
   }
 
@@ -509,12 +674,14 @@ export class QueueService extends BaseService {
 
       await this.eventBus.publish({
         eventId: this.eventBus.generateEventId(),
-        eventType: 'queue.position_changed',
+        eventType: QueueEventType.QUEUE_POSITION_CHANGED,
         timestamp: new Date(),
         clinicId: entry.clinicId,
         userId: dto.performedBy,
         payload: {
           appointmentId: entry.id,
+          patientId: entry.patientId,
+          clinicId: entry.clinicId,
           previousPosition,
           newPosition: dto.newPosition,
           reason: dto.reason,
@@ -669,7 +836,7 @@ export class QueueService extends BaseService {
 
       await this.eventBus.publish({
         eventId: this.eventBus.generateEventId(),
-        eventType: 'queue.patient_marked_absent',
+        eventType: QueueEventType.PATIENT_MARKED_ABSENT,
         timestamp: new Date(),
         clinicId: entry.clinicId,
         userId: dto.performedBy,
@@ -736,7 +903,7 @@ export class QueueService extends BaseService {
 
       await this.eventBus.publish({
         eventId: this.eventBus.generateEventId(),
-        eventType: 'queue.patient_returned',
+        eventType: QueueEventType.PATIENT_RETURNED,
         timestamp: new Date(),
         clinicId: entry.clinicId,
         userId: performedBy,
@@ -840,7 +1007,7 @@ export class QueueService extends BaseService {
 
       await this.eventBus.publish({
         eventId: this.eventBus.generateEventId(),
-        eventType: 'queue.appointment_status_changed',
+        eventType: QueueEventType.APPOINTMENT_STATUS_CHANGED,
         timestamp: new Date(),
         clinicId: entry.clinicId,
         userId: performedBy,
@@ -943,7 +1110,7 @@ export class QueueService extends BaseService {
 
       await this.eventBus.publish({
         eventId: this.eventBus.generateEventId(),
-        eventType: 'queue.appointment_status_changed',
+        eventType: QueueEventType.APPOINTMENT_STATUS_CHANGED,
         timestamp: new Date(),
         clinicId: entry.clinicId,
         userId: performedBy,

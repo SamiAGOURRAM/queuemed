@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { useNavigate, Link } from "react-router-dom";
 import { supabase } from "@/integrations/supabase/client";
+import { coreContainer } from "@/services/core/coreContainer";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -58,18 +59,8 @@ export default function Login() {
 
       if (data.user) {
         // Fetch all roles so users with multiple roles are routed deterministically.
-        const { data: roles, error: rolesError } = await supabase
-          .from("user_roles")
-          .select("role")
-          .eq("user_id", data.user.id);
-
-        if (rolesError) {
-          throw rolesError;
-        }
-
-        const redirectPath = resolvePostLoginPath(
-          (roles ?? []) as Array<{ role: "super_admin" | "clinic_owner" | "staff" | "patient" }>
-        );
+        const userRoles = await coreContainer.identity.getUserRoles(data.user.id);
+        const redirectPath = resolvePostLoginPath(userRoles);
 
         navigate(redirectPath);
 

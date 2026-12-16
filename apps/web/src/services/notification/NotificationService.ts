@@ -32,6 +32,15 @@ export class NotificationService implements INotifier {
   private readonly whatsAppChannel = new WhatsAppChannel();
 
   /**
+   * Whether the SMS/notification provider (Twilio) is configured. Evaluated
+   * lazily (per call) so tests can `vi.stubEnv` before invoking. Set
+   * `VITE_SMS_ENABLED=true` in `.env` when the provider is wired.
+   */
+  private static isProviderEnabled(): boolean {
+    return import.meta.env.VITE_SMS_ENABLED === 'true';
+  }
+
+  /**
    * INotifier port implementation — the core-facing messaging seam.
    *
    * Maps a transport-agnostic core `NotifyRequest` onto the web `send()` DTO so
@@ -40,6 +49,19 @@ export class NotificationService implements INotifier {
    * the web enums (same string values), so the mapping is a safe narrowing.
    */
   async notify(request: NotifyRequest): Promise<NotifyResult> {
+    // Provider gate (infrastructure concern, enforced once at the adapter seam
+    // so every caller — core's NotificationReactor, the booking handler — is
+    // covered): when the SMS/notification provider is not wired, skip delivery
+    // with a single warning instead of attempting it and retrying into errors.
+    if (!NotificationService.isProviderEnabled()) {
+      logger.warn(
+        'Skipping notification: VITE_SMS_ENABLED is not "true". ' +
+          'Set it in .env when the provider is wired.',
+        { type: request.type, channel: request.channel, patientId: request.patientId },
+      );
+      return { id: 'skipped', status: 'skipped' };
+    }
+
     const sent = await this.send({
       clinicId: request.clinicId,
       patientId: request.patientId,

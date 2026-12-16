@@ -9,6 +9,7 @@ import { useAuth } from "@/hooks/useAuth";
 import { staffService } from "@/services/staff";
 import { invitationService } from "@/services/invitation";
 import { patientService } from "@/services/patient";
+import { coreContainer } from "@/services/core/coreContainer";
 import { logger } from "@/services/shared/logging/Logger";
 
 import type { Invitation } from "@/services/invitation";
@@ -89,38 +90,9 @@ export default function AcceptInvitation() {
         logger.debug("User is already staff at this clinic", { userId: user.id, clinicId: invitation.clinicId });
       }
 
-      // Check if user role already exists
-      const { data: existingRole, error: checkRoleError } = await supabase
-        .from("user_roles")
-        .select("id")
-        .eq("user_id", user.id)
-        .eq("clinic_id", invitation.clinicId)
-        .maybeSingle();
-
-      // Ignore "not found" errors, only throw on real errors
-      if (checkRoleError && checkRoleError.code !== 'PGRST116') {
-        logger.error("Error checking existing role", checkRoleError, { userId: user.id, clinicId: invitation.clinicId });
-        throw checkRoleError;
-      }
-
-      if (!existingRole) {
-        // Create user role only if doesn't exist
-        logger.debug("Creating new user role", { userId: user.id, clinicId: invitation.clinicId, role: "staff" });
-        const { error: roleError } = await supabase
-          .from("user_roles")
-          .insert({
-            user_id: user.id,
-            role: "staff",
-            clinic_id: invitation.clinicId,
-          });
-
-        if (roleError) {
-          logger.error("Error creating user role", roleError, { userId: user.id, clinicId: invitation.clinicId });
-          throw roleError;
-        }
-      } else {
-        logger.debug("User role already exists", { userId: user.id, clinicId: invitation.clinicId });
-      }
+      // Grant the staff app-role (idempotent — no-op if already present).
+      logger.debug("Assigning staff role", { userId: user.id, clinicId: invitation.clinicId });
+      await coreContainer.identity.assignRole(user.id, "staff", invitation.clinicId);
 
       // Update invitation status
       await invitationService.updateInvitationStatus(invitation.id, "accepted", new Date());

@@ -12,8 +12,6 @@ export { ANONYMOUS_CONTEXT } from "./types.js";
 export {
   validateToken,
   createAuthContextFromMeta,
-  verifyClinicAccess,
-  verifyPatientAccess,
 } from "./authService.js";
 
 // Role Guard
@@ -22,6 +20,7 @@ export {
   assertToolAccess,
   hasPermission,
   assertPermission,
+  isSuperAdmin,
   canAccessClinic,
   assertClinicAccess,
   canAccessPatientData,

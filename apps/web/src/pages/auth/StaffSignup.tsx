@@ -2,7 +2,8 @@ import { useState, useEffect } from "react";
 import { useNavigate, useSearchParams } from "react-router-dom";
 import { supabase } from "@/integrations/supabase/client";
 import { staffService } from "@/services/staff";
-import { patientService } from "@/services/patient";
+import { invitationService } from "@/services/invitation";
+import { coreContainer } from "@/services/core/coreContainer";
 import { logger } from "@/services/shared/logging/Logger";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -40,20 +41,9 @@ export default function StaffSignup() {
       if (!invitationToken) return;
       
       try {
-        const { data, error } = await supabase
-          .from("staff_invitations")
-          .select(`
-            clinics (
-              name,
-              specialty
-            )
-          `)
-          .eq("invitation_token", invitationToken)
-          .eq("status", "pending")
-          .single();
-
-        if (!error && data?.clinics) {
-          setClinicInfo(data.clinics as { name: string; specialty: string });
+        const invitation = await invitationService.getInvitationByToken(invitationToken);
+        if (invitation.clinic) {
+          setClinicInfo(invitation.clinic);
         }
       } catch (error) {
         logger.error("Error fetching clinic info", error instanceof Error ? error : new Error(String(error)), { invitationToken });
@@ -105,49 +95,25 @@ export default function StaffSignup() {
 
     setLoading(true);
     try {
-      // 1. Fetch invitation details to get clinic_id
+      // 1. Fetch invitation details (domain read via core) to get the clinic.
       logger.debug("Fetching invitation with token", { invitationToken });
-      const invitationsDb = supabase as unknown as {
-        from: (table: string) => {
-          select: (columns: string) => {
-            eq: (column: string, value: string) => {
-              eq: (column: string, value: string) => {
-                single: () => Promise<{
-                  data: {
-                    id: string;
-                    clinic_id: string;
-                    status: string;
-                    expires_at: string;
-                  } | null;
-                  error: Error | null;
-                }>;
-              };
-            };
-          };
-        };
-      };
+      const invitation = await invitationService.getInvitationByToken(invitationToken);
 
-      const { data: invitationData, error: inviteError } = await invitationsDb
-        .from("staff_invitations")
-        .select("id, clinic_id, status, expires_at")
-        .eq("invitation_token", invitationToken)
-        .eq("email", formData.email)
-        .single();
-
-      if (inviteError || !invitationData) {
-        logger.error("Invitation fetch error", inviteError, { invitationToken });
+      // The invite is bound to the email it was sent to.
+      if (invitation.email !== formData.email) {
         throw new Error("Invalid or expired invitation");
       }
 
-      if (invitationData.status !== "pending") {
+      if (invitation.status !== "pending") {
         throw new Error("This invitation has already been used");
       }
 
-      if (new Date(invitationData.expires_at) < new Date()) {
+      if (invitation.expiresAt < new Date()) {
         throw new Error("This invitation has expired");
       }
 
-      logger.debug("Valid invitation found for clinic", { clinicId: invitationData.clinic_id, invitationId: invitationData.id });
+      const invitationClinicId = invitation.clinicId;
+      logger.debug("Valid invitation found for clinic", { clinicId: invitationClinicId, invitationId: invitation.id });
 
       // 2. Check if user already exists in auth
       logger.debug("Checking if user exists", { email: formData.email });
@@ -204,77 +170,45 @@ export default function StaffSignup() {
         await new Promise(resolve => setTimeout(resolve, 1000));
       }
 
-      // 4. Check if already in clinic_staff
-      const { data: existingStaff } = await supabase
-        .from("clinic_staff")
-        .select("id")
-        .eq("clinic_id", invitationData.clinic_id)
-        .eq("user_id", userId)
-        .maybeSingle();
+      // 4. Add the clinic_staff membership if absent (StaffService owns the write).
+      const existingStaff = await staffService.getStaffByClinicAndUser(invitationClinicId, userId);
 
       if (!existingStaff) {
-        // 5. Use StaffService to add staff
-        logger.debug("Adding to clinic_staff", { userId, clinicId: invitationData.clinic_id, role: "receptionist" });
+        logger.debug("Adding to clinic_staff", { userId, clinicId: invitationClinicId, role: "receptionist" });
         try {
           await staffService.addStaff({
-            clinicId: invitationData.clinic_id,
+            clinicId: invitationClinicId,
             userId: userId,
             role: "receptionist",
           });
-          logger.info("Added to clinic_staff", { userId, clinicId: invitationData.clinic_id });
+          logger.info("Added to clinic_staff", { userId, clinicId: invitationClinicId });
         } catch (staffError) {
-          logger.error("clinic_staff insert error", staffError instanceof Error ? staffError : new Error(String(staffError)), { userId, clinicId: invitationData.clinic_id });
+          logger.error("clinic_staff insert error", staffError instanceof Error ? staffError : new Error(String(staffError)), { userId, clinicId: invitationClinicId });
           throw new Error(`Failed to add to clinic staff: ${staffError instanceof Error ? staffError.message : 'Unknown error'}`);
         }
       } else {
-        logger.debug("Already in clinic_staff", { userId, clinicId: invitationData.clinic_id });
+        logger.debug("Already in clinic_staff", { userId, clinicId: invitationClinicId });
       }
 
-      // 6. Check if already has user role
-      const { data: existingRole } = await supabase
-        .from("user_roles")
-        .select("id")
-        .eq("user_id", userId)
-        .eq("clinic_id", invitationData.clinic_id)
-        .maybeSingle();
-
-      if (!existingRole) {
-        // 7. Insert into user_roles
-        logger.debug("Adding user role", { userId, clinicId: invitationData.clinic_id, role: "staff" });
-        const { error: roleError } = await supabase
-          .from("user_roles")
-          .insert({
-            user_id: userId,
-            role: "staff",
-            clinic_id: invitationData.clinic_id,
-          });
-
-        if (roleError) {
-          logger.error("user_roles insert error", roleError, { userId, clinicId: invitationData.clinic_id });
-          throw new Error(`Failed to assign role: ${roleError.message}`);
-        }
-
-        logger.info("Added to user_roles", { userId, clinicId: invitationData.clinic_id });
-      } else {
-        logger.debug("Already has user role", { userId, clinicId: invitationData.clinic_id });
+      // 5. Grant the staff app-role (idempotent — no-op if already present).
+      logger.debug("Assigning staff role", { userId, clinicId: invitationClinicId });
+      try {
+        await coreContainer.identity.assignRole(userId, "staff", invitationClinicId);
+        logger.info("Staff role assigned", { userId, clinicId: invitationClinicId });
+      } catch (roleError) {
+        logger.error("user_roles assign error", roleError instanceof Error ? roleError : new Error(String(roleError)), { userId, clinicId: invitationClinicId });
+        throw new Error(`Failed to assign role: ${roleError instanceof Error ? roleError.message : 'Unknown error'}`);
       }
 
-      // 8. Update invitation status
-      logger.debug("Updating invitation status", { invitationId: invitationData.id });
-      const { error: updateError } = await supabase
-        .from("staff_invitations")
-        .update({
-          status: "accepted",
-          accepted_at: new Date().toISOString(),
-        })
-        .eq("id", invitationData.id);
-
-      if (updateError) {
-        logger.error("Invitation update error", updateError, { invitationId: invitationData.id });
+      // 6. Mark the invitation accepted (non-fatal — the membership is already created).
+      logger.debug("Updating invitation status", { invitationId: invitation.id });
+      try {
+        await invitationService.updateInvitationStatus(invitation.id, "accepted", new Date());
+        logger.info("Invitation marked as accepted", { invitationId: invitation.id, userId });
+      } catch (updateError) {
+        logger.error("Invitation update error", updateError instanceof Error ? updateError : new Error(String(updateError)), { invitationId: invitation.id });
         // Don't throw - invitation is functionally accepted
       }
-
-      logger.info("Invitation marked as accepted", { invitationId: invitationData.id, userId });
 
       // 9. Success! User is logged in
       toast({

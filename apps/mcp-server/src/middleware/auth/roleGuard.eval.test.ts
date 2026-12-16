@@ -18,7 +18,7 @@
  */
 
 import { describe, it, expect } from "vitest";
-import { canAccessTool, assertToolAccess } from "./roleGuard.js";
+import { canAccessTool, assertToolAccess, getPermissionsForRole, roleHasAccess } from "./roleGuard.js";
 import { ANONYMOUS_CONTEXT } from "./types.js";
 import type { AuthContext, UserRole } from "./types.js";
 import { AuthorizationError } from "../../utils/errors.js";
@@ -30,7 +30,7 @@ import { registerTools, executeToolCall } from "../../tools/index.js";
 
 type Caller = "anonymous" | UserRole;
 
-const CALLERS: Caller[] = ["anonymous", "patient", "staff", "clinic_owner", "admin"];
+const CALLERS: Caller[] = ["anonymous", "patient", "staff", "clinic_owner", "super_admin"];
 
 function ctx(caller: Caller): AuthContext {
   if (caller === "anonymous") return ANONYMOUS_CONTEXT;
@@ -49,15 +49,15 @@ function ctx(caller: Caller): AuthContext {
 // true  = this caller MUST be allowed to invoke this tool
 // false = this caller MUST be denied
 //
-// Order of columns: anonymous, patient, staff, clinic_owner, admin
+// Order of columns: anonymous, patient, staff, clinic_owner, super_admin
 // ============================================
 
 type Row = Record<Caller, boolean>;
 
-const PUBLIC: Row = { anonymous: true, patient: true, staff: true, clinic_owner: true, admin: true };
-const AUTHED: Row = { anonymous: false, patient: true, staff: true, clinic_owner: true, admin: true };
-const PATIENT: Row = { anonymous: false, patient: true, staff: true, clinic_owner: true, admin: true };
-const STAFF: Row = { anonymous: false, patient: false, staff: true, clinic_owner: true, admin: true };
+const PUBLIC: Row = { anonymous: true, patient: true, staff: true, clinic_owner: true, super_admin: true };
+const AUTHED: Row = { anonymous: false, patient: true, staff: true, clinic_owner: true, super_admin: true };
+const PATIENT: Row = { anonymous: false, patient: true, staff: true, clinic_owner: true, super_admin: true };
+const STAFF: Row = { anonymous: false, patient: false, staff: true, clinic_owner: true, super_admin: true };
 
 const EXPECTED_ACCESS: Record<string, Row> = {
   // Public discovery (Phases 2–3) — anyone, incl. anonymous
@@ -146,7 +146,30 @@ describe("RBAC eval — patient/anonymous cannot reach staff tools", () => {
   }
 
   it("unknown tool is denied by default (deny-by-default)", () => {
-    expect(canAccessTool(ctx("admin"), "totally_made_up_tool")).toBe(false);
+    expect(canAccessTool(ctx("super_admin"), "totally_made_up_tool")).toBe(false);
+  });
+});
+
+// ============================================
+// REGRESSION — super_admin must NOT be demoted (DB enum is `super_admin`,
+// never `admin`; a stale role literal silently dropped them to patient).
+// ============================================
+
+describe("RBAC eval — super_admin recognized (no silent demotion)", () => {
+  it("super_admin holds the full (admin-tier) permission set", () => {
+    const perms = getPermissionsForRole("super_admin");
+    expect(perms).toContain("admin:access");
+    expect(perms).not.toEqual(getPermissionsForRole("patient"));
+  });
+
+  it("super_admin reaches the top (admin) permission tier", () => {
+    expect(roleHasAccess("super_admin", "admin")).toBe(true);
+  });
+
+  it("super_admin can invoke staff-only tools", () => {
+    for (const tool of STAFF_ONLY_TOOLS) {
+      expect(canAccessTool(ctx("super_admin"), tool)).toBe(true);
+    }
   });
 });
 

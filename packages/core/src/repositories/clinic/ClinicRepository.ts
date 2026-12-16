@@ -6,8 +6,28 @@ import { BaseRepository } from '../base/BaseRepository.js';
 import type { SupabaseClient } from '@supabase/supabase-js';
 import type { ILogger } from '../../ports/logger.js';
 import type { IClinicRepository, ClinicSearchParams } from '../../ports/repositories/IClinicRepository.js';
-import type { Clinic, ClinicSettings, Database, DoctorListing, DoctorSearchParams, Json, Tables } from '../../types.js';
+import type {
+  Clinic, CreateClinicInput, ClinicSettings, ClinicResource, CreateClinicResourceInput, UpdateClinicResourceInput,
+  Database, DoctorListing, DoctorSearchParams, Json, Tables,
+} from '../../types.js';
 import { NotFoundError } from '../../errors.js';
+
+type ClinicResourceRow = Tables<'clinic_resources'>;
+
+function mapClinicResource(row: ClinicResourceRow): ClinicResource {
+  return {
+    id: row.id,
+    clinicId: row.clinic_id,
+    name: row.name,
+    resourceType: row.resource_type,
+    capacity: row.capacity,
+    displayOrder: row.display_order,
+    isActive: row.is_active,
+    notes: row.notes ?? null,
+    createdAt: row.created_at ?? undefined,
+    updatedAt: row.updated_at ?? undefined,
+  };
+}
 
 /** Row shapes for searchDoctors, derived from the generated schema (only the selected columns). */
 type ClinicRow = Pick<Tables<'clinics'>, 'id' | 'name' | 'specialty' | 'city'>;
@@ -59,6 +79,54 @@ export class ClinicRepository extends BaseRepository implements IClinicRepositor
   }
 
   /**
+   * Get multiple clinics by id in one round-trip.
+   */
+  async getByIds(clinicIds: string[]): Promise<Clinic[]> {
+    if (clinicIds.length === 0) return [];
+
+    const { data, error } = await this.client
+      .from('clinics')
+      .select('*')
+      .in('id', clinicIds);
+
+    if (error) {
+      this.logError('Failed to get clinics by ids', new Error(error.message), { count: clinicIds.length });
+      throw new Error(error.message || 'Failed to get clinics by ids');
+    }
+
+    return (data ?? []).map((row) => this.mapToClinic(row));
+  }
+
+  /**
+   * Create a clinic (owner onboarding). Maps the camelCase input onto the
+   * snake_case columns; `name_ar` defaults to the primary name when absent.
+   */
+  async create(input: CreateClinicInput): Promise<Clinic> {
+    const { data, error } = await this.client
+      .from('clinics')
+      .insert({
+        name: input.name,
+        name_ar: input.nameAr ?? input.name,
+        specialty: input.specialty,
+        address: input.address,
+        city: input.city,
+        phone: input.phoneNumber,
+        email: input.email,
+        practice_type: input.practiceType as Database['public']['Enums']['practice_type'] | undefined,
+        owner_id: input.ownerId,
+      })
+      .select()
+      .single();
+
+    if (error) {
+      this.logError('Failed to create clinic', new Error(error.message), { ownerId: input.ownerId });
+      throw new Error(error.message || 'Failed to create clinic');
+    }
+
+    return this.mapToClinic(data);
+  }
+
+  /**
    * Search clinics
    */
   async search(params: ClinicSearchParams): Promise<Clinic[]> {
@@ -66,6 +134,10 @@ export class ClinicRepository extends BaseRepository implements IClinicRepositor
     let query = this.client
       .from('clinics')
       .select('*');
+
+    if (params.activeOnly) {
+      query = query.eq('is_active', true);
+    }
 
     if (params.city) {
       query = query.ilike('city', `%${params.city}%`);
@@ -77,6 +149,18 @@ export class ClinicRepository extends BaseRepository implements IClinicRepositor
 
     if (params.name) {
       query = query.ilike('name', `%${params.name}%`);
+    }
+
+    if (params.searchTerm) {
+      // Match the term across name OR specialty OR city. Strip PostgREST `or()`
+      // reserved chars (comma/parentheses) so a search like "a,b" or "x(y)"
+      // can't break out of the filter expression.
+      const safe = params.searchTerm.replace(/[,()]/g, ' ').trim();
+      if (safe) {
+        query = query.or(
+          `name.ilike.%${safe}%,specialty.ilike.%${safe}%,city.ilike.%${safe}%`,
+        );
+      }
     }
 
     if (params.limit) {
@@ -292,6 +376,94 @@ export class ClinicRepository extends BaseRepository implements IClinicRepositor
       createdAt: row.created_at as string,
       updatedAt: row.updated_at as string | undefined,
     };
+  }
+
+  async getMembershipJoinedAt(userId: string, clinicId: string): Promise<string | null> {
+    const { data, error } = await this.client
+      .from('user_roles')
+      .select('created_at')
+      .eq('user_id', userId)
+      .eq('clinic_id', clinicId)
+      .order('created_at', { ascending: true })
+      .limit(1)
+      .maybeSingle();
+
+    if (error) {
+      this.logError('Failed to fetch membership joined-at', new Error(error.message), { userId, clinicId });
+      return null;
+    }
+    return data?.created_at ?? null;
+  }
+
+  async listResources(clinicId: string): Promise<ClinicResource[]> {
+    const { data, error } = await this.client
+      .from('clinic_resources')
+      .select('*')
+      .eq('clinic_id', clinicId)
+      .order('display_order', { ascending: true })
+      .order('name', { ascending: true });
+
+    if (error) {
+      this.logError('Failed to list clinic resources', new Error(error.message), { clinicId });
+      throw error;
+    }
+    return (data ?? []).map(mapClinicResource);
+  }
+
+  async createResource(input: CreateClinicResourceInput): Promise<ClinicResource> {
+    const { data, error } = await this.client.rpc('create_clinic_resource', {
+      p_clinic_id: input.clinicId,
+      p_name: input.name,
+      p_resource_type: input.resourceType,
+      p_capacity: input.capacity,
+      p_notes: input.notes ?? undefined,
+      p_created_by: input.createdBy ?? undefined,
+    });
+
+    if (error || !data) {
+      this.logError('Failed to create clinic resource', error ? new Error(error.message) : undefined, {
+        clinicId: input.clinicId,
+      });
+      throw error ?? new Error('Resource was not created');
+    }
+    return mapClinicResource(data as ClinicResourceRow);
+  }
+
+  async updateResource(
+    resourceId: string,
+    clinicId: string,
+    input: UpdateClinicResourceInput,
+  ): Promise<void> {
+    const { error } = await this.client
+      .from('clinic_resources')
+      .update({
+        name: input.name,
+        resource_type: input.resourceType,
+        capacity: input.capacity,
+        notes: input.notes ?? null,
+        is_active: input.isActive,
+        display_order: input.displayOrder,
+      })
+      .eq('id', resourceId)
+      .eq('clinic_id', clinicId);
+
+    if (error) {
+      this.logError('Failed to update clinic resource', new Error(error.message), { resourceId, clinicId });
+      throw error;
+    }
+  }
+
+  async deleteResource(resourceId: string, clinicId: string): Promise<void> {
+    const { error } = await this.client
+      .from('clinic_resources')
+      .delete()
+      .eq('id', resourceId)
+      .eq('clinic_id', clinicId);
+
+    if (error) {
+      this.logError('Failed to delete clinic resource', new Error(error.message), { resourceId, clinicId });
+      throw error;
+    }
   }
 }
 

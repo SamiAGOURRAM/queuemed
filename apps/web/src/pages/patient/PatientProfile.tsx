@@ -8,7 +8,7 @@ import { toast } from "@/hooks/use-toast";
 import { Link } from "react-router-dom";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { favoriteService } from "@/services/favorite/FavoriteService";
-import { supabase } from "@/integrations/supabase/client";
+import { coreContainer } from "@/services/core/coreContainer";
 import { 
   User, Mail, Phone, MapPin, 
   Heart, Building, ChevronRight, X,
@@ -110,13 +110,13 @@ export default function PatientProfile() {
         return [];
       }
 
-      const { data, error } = await supabase
-        .from('clinics')
-        .select('id, name, logo_url, specialty')
-        .in('id', favoriteClinicIds);
-      
-      if (error) throw error;
-      return data || [];
+      const clinics = await coreContainer.clinic.getClinicsByIds(favoriteClinicIds);
+      return clinics.map((clinic) => ({
+        id: clinic.id,
+        name: clinic.name,
+        logo_url: clinic.logoUrl ?? null,
+        specialty: clinic.specialty ?? '',
+      }));
     },
     enabled: !!user,
   });

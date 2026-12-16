@@ -16,6 +16,7 @@ import {
   AuthorizationError,
 } from "../../utils/errors.js";
 import type { AuthContext } from "@queuemed/core";
+import { roleHasAccess, isSuperAdmin } from "../../middleware/auth/roleGuard.js";
 
 // ============================================
 // INPUT SCHEMA
@@ -124,7 +125,7 @@ export async function executeQueueGetSchedule(
     );
   }
 
-  if (context.role !== "staff" && context.role !== "clinic_owner" && context.role !== "admin") {
+  if (!roleHasAccess(context.role, "staff")) {
     throw new AuthorizationError(
       "Only clinic staff can view schedules."
     );
@@ -156,7 +157,7 @@ export async function executeQueueGetSchedule(
   }
 
   // Verify staff has access to this clinic
-  if (context.clinicId && context.clinicId !== clinicId && context.role !== "admin") {
+  if (context.clinicId && context.clinicId !== clinicId && !isSuperAdmin(context)) {
     throw new AuthorizationError(
       "You can only view schedules for your own clinic."
     );

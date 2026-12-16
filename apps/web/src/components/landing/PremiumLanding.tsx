@@ -9,7 +9,7 @@ import {
   User, Building2, Search, Info, Calendar, LogOut, LogIn, Clock
 } from "lucide-react";
 import { useQuery } from "@tanstack/react-query";
-import { supabase } from "@/integrations/supabase/client";
+import { coreContainer } from "@/services/core/coreContainer";
 import { useDoctorSearch } from "@/hooks/useDoctorSearch";
 import { useDetectedLocation } from "@/hooks/useDetectedLocation";
 import { LocationPicker } from "@/components/landing/LocationPicker";
@@ -49,26 +49,16 @@ const PremiumLanding = () => {
   const { data: clinicStats } = useQuery({
     queryKey: ['clinic-stats'],
     queryFn: async () => {
-      const { data: clinics, error } = await supabase
-        .from('clinics')
-        .select('id, specialty, city, settings')
-        .eq('is_active', true);
+      const clinics = await coreContainer.clinic.searchClinics({ activeOnly: true });
 
-      if (error) throw error;
-
-      const clinicIds = clinics?.map((clinic) => clinic.id) ?? [];
+      const clinicIds = clinics.map((clinic) => clinic.id);
       let totalRatings = 0;
       let weightedRatingSum = 0;
 
       if (clinicIds.length > 0) {
-        const { data: ratingStats, error: ratingError } = await supabase
-          .from('clinic_rating_stats')
-          .select('average_rating, total_ratings')
-          .in('clinic_id', clinicIds);
+        const ratingStats = await coreContainer.rating.getClinicRatingStatsByIds(clinicIds);
 
-        if (ratingError) throw ratingError;
-
-        for (const rating of ratingStats ?? []) {
+        for (const rating of ratingStats) {
           const total = Number(rating.total_ratings ?? 0);
           const average = Number(rating.average_rating ?? 0);
           if (total > 0 && Number.isFinite(average)) {
@@ -78,9 +68,9 @@ const PremiumLanding = () => {
         }
       }
 
-      const specialties = [...new Set(clinics?.map(c => c.specialty) || [])];
-      const cities = [...new Set(clinics?.map(c => c.city) || [])];
-      const waitDurations = (clinics ?? [])
+      const specialties = [...new Set(clinics.map(c => c.specialty) || [])];
+      const cities = [...new Set(clinics.map(c => c.city) || [])];
+      const waitDurations = clinics
         .map((clinic) => {
           const settings = clinic.settings;
           if (!settings || typeof settings !== 'object' || Array.isArray(settings)) {

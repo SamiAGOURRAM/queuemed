@@ -167,8 +167,12 @@ export async function executeBookingCancel(
 
   const previousStatus = appointment.status;
 
-  // Cancel the appointment using @queuemed/core
-  await queueService.cancelAppointment(params.appointmentId, params.reason);
+  // Cancel the appointment using @queuemed/core (RLS-aware RPC; returns entry).
+  await queueService.cancelAppointment(
+    params.appointmentId,
+    context.userId ?? context.staffId ?? params.appointmentId,
+    params.reason,
+  );
 
   logger.info("Appointment cancelled successfully via @queuemed/core", {
     appointmentId: params.appointmentId,

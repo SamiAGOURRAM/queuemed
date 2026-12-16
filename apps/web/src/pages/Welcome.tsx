@@ -8,7 +8,7 @@ import { useNavigate } from "react-router-dom";
 import { useQuery } from "@tanstack/react-query";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
-import { supabase } from "@/integrations/supabase/client";
+import { coreContainer } from "@/services/core/coreContainer";
 
 const WelcomePage = () => {
   const { t, i18n } = useTranslation();
@@ -17,26 +17,16 @@ const WelcomePage = () => {
   const { data: statsSnapshot } = useQuery({
     queryKey: ['public-welcome-stats'],
     queryFn: async () => {
-      const { data: clinics, error: clinicError } = await supabase
-        .from('clinics')
-        .select('id, specialty')
-        .eq('is_active', true);
+      const clinics = await coreContainer.clinic.searchClinics({ activeOnly: true });
 
-      if (clinicError) throw clinicError;
-
-      const clinicIds = clinics?.map((clinic) => clinic.id) ?? [];
+      const clinicIds = clinics.map((clinic) => clinic.id);
 
       let totalRatings = 0;
       let weightedRatingSum = 0;
       if (clinicIds.length > 0) {
-        const { data: ratingStats, error: ratingError } = await supabase
-          .from('clinic_rating_stats')
-          .select('average_rating, total_ratings')
-          .in('clinic_id', clinicIds);
+        const ratingStats = await coreContainer.rating.getClinicRatingStatsByIds(clinicIds);
 
-        if (ratingError) throw ratingError;
-
-        for (const rating of ratingStats ?? []) {
+        for (const rating of ratingStats) {
           const total = Number(rating.total_ratings ?? 0);
           const average = Number(rating.average_rating ?? 0);
           if (total > 0 && Number.isFinite(average)) {
@@ -46,10 +36,10 @@ const WelcomePage = () => {
         }
       }
 
-      const specialties = new Set((clinics ?? []).map((clinic) => clinic.specialty).filter(Boolean));
+      const specialties = new Set(clinics.map((clinic) => clinic.specialty).filter(Boolean));
 
       return {
-        totalClinics: clinics?.length ?? 0,
+        totalClinics: clinics.length,
         totalSpecialties: specialties.size,
         totalRatings,
         averageRating: totalRatings > 0 ? weightedRatingSum / totalRatings : 0,

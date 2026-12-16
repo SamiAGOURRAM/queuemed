@@ -2,9 +2,9 @@ import { useState, useEffect } from "react";
 import { useNavigate } from "react-router-dom";
 import { useAuth } from "@/hooks/useAuth";
 import { supabase } from "@/integrations/supabase/client";
-import { clinicService } from "@/services/clinic";
 import { staffService } from "@/services/staff";
-import { patientService } from "@/services/patient";
+import { coreContainer } from "@/services/core/coreContainer";
+import type { Clinic } from "@queuemed/core";
 import { logger } from "@/services/shared/logging/Logger";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -138,34 +138,26 @@ export default function ClinicOnboarding() {
 
       logger.debug("Creating clinic for user", { userId: currentUser.id, clinicName: clinicData.name });
 
-      // Create clinic
-      const clinicPayload: ClinicInsert = {
-        name: clinicData.name,
-        name_ar: clinicData.name_ar || clinicData.name,
-        specialty: clinicData.specialty,
-        address: clinicData.address,
-        city: clinicData.city,
-        phone: clinicData.phone,
-        email: clinicData.email || currentUser.email,
-        practice_type: clinicData.practice_type,
-        owner_id: currentUser.id,
-      };
-
-      const { data: clinic, error: clinicError } = await supabase
-        .from("clinics")
-        .insert(clinicPayload)
-        .select()
-        .single();
-
-      if (clinicError) {
-        logger.error("Clinic creation error", clinicError, {
+      // Create clinic (domain write via core)
+      let clinic: Clinic;
+      try {
+        clinic = await coreContainer.clinic.createClinic({
+          name: clinicData.name,
+          nameAr: clinicData.name_ar || clinicData.name,
+          specialty: clinicData.specialty,
+          address: clinicData.address,
+          city: clinicData.city,
+          phoneNumber: clinicData.phone,
+          email: clinicData.email || currentUser.email || undefined,
+          practiceType: clinicData.practice_type,
+          ownerId: currentUser.id,
+        });
+      } catch (clinicError) {
+        logger.error("Clinic creation error", clinicError instanceof Error ? clinicError : new Error(String(clinicError)), {
           userId: currentUser.id,
           clinicName: clinicData.name,
-          details: clinicError.details,
-          hint: clinicError.hint,
-          code: clinicError.code,
         });
-        throw new Error(`Failed to create clinic: ${clinicError.message}`);
+        throw new Error(`Failed to create clinic: ${clinicError instanceof Error ? clinicError.message : String(clinicError)}`);
       }
 
       logger.info("Clinic created successfully", { clinicId: clinic.id, clinicName: clinic.name, userId: currentUser.id });
@@ -189,19 +181,15 @@ export default function ClinicOnboarding() {
         // Continue - this is not a critical error
       }
 
-      // Update user role with clinic_id (might be handled by trigger)
-      const { error: roleError } = await supabase
-        .from("user_roles")
-        .update({ clinic_id: clinic.id })
-        .eq("user_id", currentUser.id)
-        .eq("role", "clinic_owner");
-
-      if (roleError) {
+      // Attach the new clinic to the owner's role (might already be set by a
+      // DB trigger — non-fatal).
+      try {
+        await coreContainer.identity.attachClinicToRole(currentUser.id, "clinic_owner", clinic.id);
+      } catch (roleError) {
         logger.warn("Role update error (might already be set from trigger)", {
           userId: currentUser.id,
           clinicId: clinic.id,
-          errorMessage: roleError.message,
-          errorCode: roleError.code,
+          errorMessage: roleError instanceof Error ? roleError.message : String(roleError),
         });
       }
 

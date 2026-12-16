@@ -163,7 +163,7 @@ export class SupabaseAuthAdapter implements IAuthService {
 
   /**
    * Determine primary role from role assignments
-   * Priority: admin > clinic_owner > staff > patient
+   * Priority: super_admin > clinic_owner > staff > patient
    */
   private determinePrimaryRole(roles: UserRoleAssignment[]): UserRole {
     if (roles.length === 0) {
@@ -171,7 +171,7 @@ export class SupabaseAuthAdapter implements IAuthService {
     }
 
     const rolePriority: Record<UserRole, number> = {
-      admin: 4,
+      super_admin: 4,
       clinic_owner: 3,
       staff: 2,
       patient: 1,

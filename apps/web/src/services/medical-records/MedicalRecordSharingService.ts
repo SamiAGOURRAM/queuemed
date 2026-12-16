@@ -1,97 +1,94 @@
-import { logger } from '@/services/shared/logging/Logger';
+/**
+ * Medical Record Sharing Service — thin web facade over @queuemed/core.
+ *
+ * All consent/OTP-gated access-grant logic and data access live in
+ * `@queuemed/core` (`MedicalRecordSharingService` + `IMedicalRecordSharingRepository`),
+ * the SSOT. This class only delegates so existing UI imports keep working.
+ */
+import { coreContainer } from '../core/coreContainer';
 import type {
   AccessLogEntry,
-  ActiveShare,
   AccessRequestResult,
   ActiveGrantCheck,
+  ActiveShare,
   GrantScope,
   OtpValidationResult,
   SharedAppointmentDetail,
   SharedAppointmentSummary,
-} from './models/MedicalRecordModels';
-import { MedicalRecordSharingRepository } from './repositories/MedicalRecordSharingRepository';
+} from '@queuemed/core';
+
+export {
+  GrantStatus,
+  ConsentMethod,
+  RecordType,
+} from '@queuemed/core';
+export type {
+  AccessLogEntry,
+  AccessRequestResult,
+  ActiveGrantCheck,
+  ActiveShare,
+  DiagnosisItem,
+  GrantScope,
+  LabResultItem,
+  OtpValidationResult,
+  PrescriptionItem,
+  SharedAppointmentDetail,
+  SharedAppointmentSummary,
+  SharedProcedureReport,
+  SharedProcedureReportImage,
+} from '@queuemed/core';
+
+const coreSharing = coreContainer.medicalRecordSharing;
 
 export class MedicalRecordSharingService {
-  private repository: MedicalRecordSharingRepository;
-
-  constructor(repository?: MedicalRecordSharingRepository) {
-    this.repository = repository || new MedicalRecordSharingRepository();
-  }
-
-  async requestAccess(
+  requestAccess(
     patientId: string,
     appointmentId: string,
     clinicId: string,
     ownerOverrideReason?: string,
-    scope?: GrantScope
+    scope?: GrantScope,
   ): Promise<AccessRequestResult> {
-    const request = await this.repository.requestAccess(patientId, appointmentId, clinicId, ownerOverrideReason, scope);
-
-    try {
-      const delivery = await this.repository.deliverOtp(request.grantId);
-      return {
-        ...request,
-        deliveryStatus: delivery.success ? 'sent' : 'failed',
-      };
-    } catch (error) {
-      // Keep grant pending even when delivery fails to allow app approval or retry.
-      logger.warn('OTP delivery failed after grant request', {
-        grantId: request.grantId,
-        errorMessage: error instanceof Error ? error.message : String(error),
-      });
-      return {
-        ...request,
-        deliveryStatus: 'failed',
-      };
-    }
+    return coreSharing.requestAccess(patientId, appointmentId, clinicId, ownerOverrideReason, scope);
   }
 
-  async resendOtp(grantId: string): Promise<{ sent: boolean; retryAfterSeconds?: number }> {
-    const resend = await this.repository.resendOtp(grantId);
-    if (!resend.readyForDelivery) {
-      return { sent: false, retryAfterSeconds: resend.retryAfterSeconds };
-    }
-
-    const delivery = await this.repository.deliverOtp(grantId);
-    return {
-      sent: delivery.success,
-    };
+  resendOtp(grantId: string): Promise<{ sent: boolean; retryAfterSeconds?: number }> {
+    return coreSharing.resendOtp(grantId);
   }
 
-  async validateOtp(grantId: string, code: string, durationSeconds: number): Promise<OtpValidationResult> {
-    return this.repository.validateOtp(grantId, code, durationSeconds);
+  validateOtp(grantId: string, code: string, durationSeconds: number): Promise<OtpValidationResult> {
+    return coreSharing.validateOtp(grantId, code, durationSeconds);
   }
 
-  async checkActiveAccess(patientId: string): Promise<ActiveGrantCheck> {
-    return this.repository.checkActiveAccess(patientId);
+  checkActiveAccess(patientId: string): Promise<ActiveGrantCheck> {
+    return coreSharing.checkActiveAccess(patientId);
   }
 
-  async getSharedHistory(grantId: string): Promise<SharedAppointmentSummary[]> {
-    return this.repository.getSharedHistory(grantId);
+  getSharedHistory(grantId: string): Promise<SharedAppointmentSummary[]> {
+    return coreSharing.getSharedHistory(grantId);
   }
 
-  async getSharedDetail(grantId: string, appointmentId: string): Promise<SharedAppointmentDetail> {
-    return this.repository.getSharedDetail(grantId, appointmentId);
+  getSharedDetail(grantId: string, appointmentId: string): Promise<SharedAppointmentDetail> {
+    return coreSharing.getSharedDetail(grantId, appointmentId);
   }
 
-  async getMyActiveShares(): Promise<ActiveShare[]> {
-    return this.repository.getMyActiveShares();
+  getMyActiveShares(): Promise<ActiveShare[]> {
+    return coreSharing.getMyActiveShares();
   }
 
-  async approveAccess(grantId: string, durationSeconds: number): Promise<void> {
-    return this.repository.approveAccess(grantId, durationSeconds);
+  approveAccess(grantId: string, durationSeconds: number): Promise<void> {
+    return coreSharing.approveAccess(grantId, durationSeconds);
   }
 
-  async revokeAccess(grantId: string): Promise<void> {
-    return this.repository.revokeAccess(grantId);
+  revokeAccess(grantId: string): Promise<void> {
+    return coreSharing.revokeAccess(grantId);
   }
 
-  async revokeAll(): Promise<number> {
-    return this.repository.revokeAllAccess();
+  revokeAll(): Promise<number> {
+    return coreSharing.revokeAll();
   }
 
-  async getAuditLog(limit: number, offset: number): Promise<AccessLogEntry[]> {
-    return this.repository.getMyAccessAuditLog(limit, offset);
+  getAuditLog(limit: number, offset: number): Promise<AccessLogEntry[]> {
+    return coreSharing.getAuditLog(limit, offset);
   }
 }
 

@@ -5,22 +5,16 @@
 
 import { describe, it, expect, beforeEach, vi } from 'vitest';
 import { QueueService } from './QueueService';
-import { QueueRepository } from './repositories/QueueRepository';
 import { eventBus } from '../shared/events/EventBus';
-import { logger } from '../shared/logging/Logger';
 import {
-  NotFoundError,
   ValidationError,
   BusinessRuleError,
   ConflictError,
 } from '../shared/errors';
 import {
   AppointmentStatus,
-  PaymentStatus,
   AppointmentType,
-  QueueActionType,
   QueueMode,
-  type QueueEntry,
   type CreateQueueEntryDTO,
   type MarkAbsentDTO,
   type CallNextPatientDTO,
@@ -32,11 +26,6 @@ import { createMockQueueEntry } from '../../test/utils/testHelpers';
 // Mock dependencies
 vi.mock('../shared/events/EventBus');
 vi.mock('../shared/logging/Logger');
-vi.mock('../ml/MlApiClient', () => ({
-  mlApiClient: {
-    predictWaitTimesBatch: vi.fn(),
-  },
-}));
 
 // reorderQueue + the presence/absence lifecycle now delegate business rules to
 // @queuemed/core (the SSOT shared with the AI agent). Stub the core container so
@@ -58,6 +47,10 @@ const coreCallSpecificMock = vi.hoisted(() => vi.fn());
 const coreGetTokenMock = vi.hoisted(() => vi.fn());
 const corePublicStatusMock = vi.hoisted(() => vi.fn());
 const coreCreateAppointmentMock = vi.hoisted(() => vi.fn());
+const coreGetQueueEntryMock = vi.hoisted(() => vi.fn());
+const coreCheckInMock = vi.hoisted(() => vi.fn());
+const coreCallNextMock = vi.hoisted(() => vi.fn());
+const coreCancelMock = vi.hoisted(() => vi.fn());
 // Spread the real module so core's enums/types (now re-exported by QueueModels)
 // survive the mock; only createServiceContainer is overridden with stubs.
 vi.mock('@queuemed/core', async (importActual) => ({
@@ -66,6 +59,10 @@ vi.mock('@queuemed/core', async (importActual) => ({
     queue: {
       reorderQueue: coreReorderMock,
       getDailySchedule: coreGetDailyScheduleMock,
+      getQueueEntry: coreGetQueueEntryMock,
+      checkInPatient: coreCheckInMock,
+      callNextPatient: coreCallNextMock,
+      cancelAppointment: coreCancelMock,
       callSpecificPatient: coreCallSpecificMock,
       getQueueStatusToken: coreGetTokenMock,
       getPublicQueueStatus: corePublicStatusMock,
@@ -87,31 +84,11 @@ vi.mock('@queuemed/core', async (importActual) => ({
 
 describe('QueueService', () => {
   let service: QueueService;
-  let mockRepository: Partial<QueueRepository>;
 
   beforeEach(() => {
     vi.clearAllMocks();
-    mockRepository = {
-      getDailySchedule: vi.fn(),
-      getQueueEntryById: vi.fn(),
-      callPatientIfPresent: vi.fn(),
-      updateQueueEntry: vi.fn(),
-      updateAppointmentPaymentStatus: vi.fn(),
-      assignResourceAndCallPatient: vi.fn(),
-      checkInPatient: vi.fn(),
-      markPatientReturned: vi.fn(),
-      createAbsentPatient: vi.fn(),
-      markAbsentPatientAutoCancelled: vi.fn(),
-      createQueueOverride: vi.fn(),
-      getClinicEstimationConfigByStaffId: vi.fn(),
-      getAvailableClinicResources: vi.fn(),
-      recordActualWaitTime: vi.fn(),
-      recordWaitTimePredictions: vi.fn(),
-      startQueueBreak: vi.fn(),
-      endQueueBreak: vi.fn(),
-      getActiveQueueBreak: vi.fn(),
-    };
-    service = new QueueService(mockRepository as QueueRepository);
+    // QueueService is a pure facade over @queuemed/core (no repository).
+    service = new QueueService();
   });
 
   // getDailySchedule (scope-aware RPC read + mapping) now lives in @queuemed/core
@@ -135,7 +112,6 @@ describe('QueueService', () => {
       expect(result.queue_mode).toBe(QueueMode.SLOTTED);
       expect(result.schedule).toHaveLength(2);
       expect(coreGetDailyScheduleMock).toHaveBeenCalledWith(staffId, targetDate, true, undefined, undefined);
-      expect(mockRepository.getDailySchedule).not.toHaveBeenCalled();
     });
 
     it('propagates core errors', async () => {
@@ -146,25 +122,23 @@ describe('QueueService', () => {
     });
   });
 
+  // getQueueEntry now delegates to @queuemed/core (SSOT); the not-found guard
+  // lives there and is covered by core's queue tests.
   describe('getQueueEntry', () => {
-    it('should return queue entry when found', async () => {
+    it('delegates to core and returns the entry', async () => {
       const appointmentId = 'app-123';
       const mockEntry = createMockQueueEntry({ id: appointmentId });
-
-      mockRepository.getQueueEntryById = vi.fn().mockResolvedValue(mockEntry);
+      coreGetQueueEntryMock.mockResolvedValue(mockEntry);
 
       const result = await service.getQueueEntry(appointmentId);
 
-      expect(result).toEqual(mockEntry);
-      expect(mockRepository.getQueueEntryById).toHaveBeenCalledWith(appointmentId);
+      expect(result).toBe(mockEntry);
+      expect(coreGetQueueEntryMock).toHaveBeenCalledWith(appointmentId);
     });
 
-    it('should throw NotFoundError when entry not found', async () => {
-      const appointmentId = 'app-123';
-
-      mockRepository.getQueueEntryById = vi.fn().mockResolvedValue(null);
-
-      await expect(service.getQueueEntry(appointmentId)).rejects.toThrow(NotFoundError);
+    it('propagates core not-found errors', async () => {
+      coreGetQueueEntryMock.mockRejectedValue(new ValidationError('not found'));
+      await expect(service.getQueueEntry('app-123')).rejects.toThrow(ValidationError);
     });
   });
 
@@ -257,156 +231,106 @@ describe('QueueService', () => {
     });
   });
 
+  // checkInPatient now delegates to core (scope/status guards + write live there);
+  // the web facade re-publishes the checked-in event for UI subscribers.
   describe('checkInPatient', () => {
-    it('should check in patient successfully', async () => {
+    it('delegates to core and re-publishes the checked-in event', async () => {
       const appointmentId = 'app-123';
-      const mockEntry = createMockQueueEntry({
-        id: appointmentId,
-        status: AppointmentStatus.SCHEDULED,
-      });
       const updatedEntry = createMockQueueEntry({
         id: appointmentId,
         status: AppointmentStatus.WAITING,
         checkedInAt: new Date(),
       });
-
-      mockRepository.getQueueEntryById = vi.fn().mockResolvedValue(mockEntry);
-      mockRepository.checkInPatient = vi.fn().mockResolvedValue(updatedEntry);
+      coreCheckInMock.mockResolvedValue(updatedEntry);
       vi.mocked(eventBus.publish).mockResolvedValue(undefined);
 
-      const result = await service.checkInPatient(appointmentId);
+      const result = await service.checkInPatient(appointmentId, ['staff-123']);
 
-      expect(result).toEqual(updatedEntry);
-      expect(mockRepository.checkInPatient).toHaveBeenCalledWith(appointmentId);
+      expect(result).toBe(updatedEntry);
+      expect(coreCheckInMock).toHaveBeenCalledWith(appointmentId, undefined, ['staff-123']);
       expect(eventBus.publish).toHaveBeenCalled();
     });
 
-    it('should throw BusinessRuleError for completed appointment', async () => {
-      const appointmentId = 'app-123';
-      const mockEntry = createMockQueueEntry({
-        id: appointmentId,
-        status: AppointmentStatus.COMPLETED,
-      });
-
-      mockRepository.getQueueEntryById = vi.fn().mockResolvedValue(mockEntry);
-
-      await expect(service.checkInPatient(appointmentId)).rejects.toThrow(BusinessRuleError);
-    });
-
-    it('should throw BusinessRuleError for cancelled appointment', async () => {
-      const appointmentId = 'app-123';
-      const mockEntry = createMockQueueEntry({
-        id: appointmentId,
-        status: AppointmentStatus.CANCELLED,
-      });
-
-      mockRepository.getQueueEntryById = vi.fn().mockResolvedValue(mockEntry);
-
-      await expect(service.checkInPatient(appointmentId)).rejects.toThrow(BusinessRuleError);
+    it('propagates core guard errors (completed/cancelled)', async () => {
+      coreCheckInMock.mockRejectedValue(new BusinessRuleError('Cannot check in a completed or cancelled appointment.'));
+      await expect(service.checkInPatient('app-123')).rejects.toThrow(BusinessRuleError);
+      expect(eventBus.publish).not.toHaveBeenCalled();
     });
   });
 
+  // callNextPatient now delegates to core (scope/resource-aware selection,
+  // guards, audit). The web facade maps the UI DTO (Date → ISO date) and
+  // re-publishes the patient-called event.
   describe('callNextPatient', () => {
-    it('should call next waiting patient', async () => {
+    it('maps the UI DTO to core and re-publishes the called event', async () => {
       const dto: CallNextPatientDTO = {
         staffId: 'staff-123',
         clinicId: 'clinic-123',
-        date: new Date(),
-        performedBy: 'user-123',
-      };
-
-      const waitingPatient = createMockQueueEntry({
-        id: 'app-1',
-        staffId: dto.staffId,
-        status: AppointmentStatus.WAITING,
-        isPresent: true,
-        queuePosition: 1,
-      });
-
-      coreGetDailyScheduleMock.mockResolvedValue({
-        queue_mode: QueueMode.SLOTTED,
-        schedule: [waitingPatient],
-      });
-      mockRepository.getQueueEntryById = vi.fn().mockResolvedValue(waitingPatient);
-      mockRepository.getClinicEstimationConfigByStaffId = vi.fn().mockResolvedValue({
-        mlEnabled: false,
-      });
-      mockRepository.callPatientIfPresent = vi.fn().mockResolvedValue({
-        ...waitingPatient,
-        status: AppointmentStatus.IN_PROGRESS,
-        checkedInAt: new Date(),
-      });
-      mockRepository.createQueueOverride = vi.fn().mockResolvedValue(undefined);
-      vi.mocked(eventBus.publish).mockResolvedValue(undefined);
-
-      const result = await service.callNextPatient(dto);
-
-      expect(result.status).toBe(AppointmentStatus.IN_PROGRESS);
-      expect(mockRepository.callPatientIfPresent).toHaveBeenCalledWith(
-        'app-1',
-        expect.any(String),
-        'user-123'
-      );
-      expect(mockRepository.createQueueOverride).toHaveBeenCalled();
-      expect(eventBus.publish).toHaveBeenCalled();
-    });
-
-    it('should call next patient using atomic resource assignment when resourceId is provided', async () => {
-      const dto: CallNextPatientDTO = {
-        staffId: 'staff-123',
-        clinicId: 'clinic-123',
-        date: new Date(),
+        date: new Date('2026-06-17T08:00:00.000Z'),
         performedBy: 'user-123',
         resourceId: 'resource-1',
+        useClinicWide: true,
+        allowedStaffIds: ['staff-123'],
       };
-
-      const waitingPatient = createMockQueueEntry({
-        id: 'app-1',
-        staffId: dto.staffId,
-        status: AppointmentStatus.WAITING,
-        isPresent: true,
-        queuePosition: 1,
-      });
-
-      coreGetDailyScheduleMock.mockResolvedValue({
-        queue_mode: QueueMode.SLOTTED,
-        schedule: [waitingPatient],
-      });
-      mockRepository.getQueueEntryById = vi.fn().mockResolvedValue(waitingPatient);
-      mockRepository.assignResourceAndCallPatient = vi.fn().mockResolvedValue({
-        ...waitingPatient,
-        status: AppointmentStatus.IN_PROGRESS,
-        resourceId: dto.resourceId,
-      });
-      mockRepository.createQueueOverride = vi.fn().mockResolvedValue(undefined);
+      const called = createMockQueueEntry({ id: 'app-1', status: AppointmentStatus.IN_PROGRESS });
+      coreCallNextMock.mockResolvedValue(called);
       vi.mocked(eventBus.publish).mockResolvedValue(undefined);
 
       const result = await service.callNextPatient(dto);
 
       expect(result.status).toBe(AppointmentStatus.IN_PROGRESS);
-      expect(mockRepository.assignResourceAndCallPatient).toHaveBeenCalledWith('app-1', 'resource-1', 'user-123');
-      expect(mockRepository.callPatientIfPresent).not.toHaveBeenCalled();
-      expect(mockRepository.createQueueOverride).toHaveBeenCalled();
+      expect(coreCallNextMock).toHaveBeenCalledWith({
+        clinicId: 'clinic-123',
+        staffId: 'staff-123',
+        appointmentDate: '2026-06-17',
+        performedBy: 'user-123',
+        resourceId: 'resource-1',
+        useClinicWide: true,
+        allowedStaffIds: ['staff-123'],
+        skipAbsentPatients: undefined,
+      });
       expect(eventBus.publish).toHaveBeenCalled();
     });
 
-    it('should throw NotFoundError when no patients are waiting', async () => {
+    it('propagates core not-found (no one present and waiting)', async () => {
       const dto: CallNextPatientDTO = {
         staffId: 'staff-123',
         clinicId: 'clinic-123',
         date: new Date(),
         performedBy: 'user-123',
       };
+      coreCallNextMock.mockRejectedValue(new ConflictError('No patients present and waiting in queue'));
 
-      coreGetDailyScheduleMock.mockResolvedValue({
-        queue_mode: QueueMode.SLOTTED,
-        schedule: [],
-      });
-      mockRepository.getClinicEstimationConfigByStaffId = vi.fn().mockResolvedValue({
-        mlEnabled: false,
-      });
+      await expect(service.callNextPatient(dto)).rejects.toThrow(ConflictError);
+      expect(eventBus.publish).not.toHaveBeenCalled();
+    });
+  });
 
-      await expect(service.callNextPatient(dto)).rejects.toThrow(NotFoundError);
+  // cancelAppointment now delegates to core (guards + RLS-aware RPC). The web
+  // facade captures the prior status and re-publishes the status-changed event.
+  describe('cancelAppointment', () => {
+    it('delegates to core and re-publishes the status-changed event', async () => {
+      const before = createMockQueueEntry({ id: 'app-123', status: AppointmentStatus.WAITING });
+      const cancelled = createMockQueueEntry({ id: 'app-123', status: AppointmentStatus.CANCELLED });
+      coreGetQueueEntryMock.mockResolvedValue(before);
+      coreCancelMock.mockResolvedValue(cancelled);
+      vi.mocked(eventBus.publish).mockResolvedValue(undefined);
+
+      const result = await service.cancelAppointment('app-123', 'user-123', 'patient_request');
+
+      expect(result.status).toBe(AppointmentStatus.CANCELLED);
+      expect(coreCancelMock).toHaveBeenCalledWith('app-123', 'user-123', 'patient_request');
+      expect(eventBus.publish).toHaveBeenCalled();
+    });
+
+    it('propagates core guard errors (already cancelled/completed)', async () => {
+      coreGetQueueEntryMock.mockResolvedValue(
+        createMockQueueEntry({ id: 'app-123', status: AppointmentStatus.CANCELLED })
+      );
+      coreCancelMock.mockRejectedValue(new BusinessRuleError('Appointment is already cancelled'));
+
+      await expect(service.cancelAppointment('app-123', 'user-123')).rejects.toThrow(BusinessRuleError);
+      expect(eventBus.publish).not.toHaveBeenCalled();
     });
   });
 
@@ -569,7 +493,7 @@ describe('QueueService', () => {
       const before = createMockQueueEntry({ id: dto.appointmentId, queuePosition: 5 });
       const after = createMockQueueEntry({ id: dto.appointmentId, queuePosition: 3 });
 
-      mockRepository.getQueueEntryById = vi.fn().mockResolvedValue(before);
+      coreGetQueueEntryMock.mockResolvedValue(before);
       coreReorderMock.mockResolvedValue(after);
       vi.mocked(eventBus.publish).mockResolvedValue(undefined);
 
@@ -588,9 +512,7 @@ describe('QueueService', () => {
         reason: 'Invalid test case',
       };
 
-      mockRepository.getQueueEntryById = vi
-        .fn()
-        .mockResolvedValue(createMockQueueEntry({ id: dto.appointmentId }));
+      coreGetQueueEntryMock.mockResolvedValue(createMockQueueEntry({ id: dto.appointmentId }));
       coreReorderMock.mockRejectedValue(new ValidationError('Queue position must be greater than 0'));
 
       await expect(service.reorderQueue(dto)).rejects.toThrow(ValidationError);
@@ -607,7 +529,7 @@ describe('QueueService', () => {
 
       const entry = createMockQueueEntry({ id: dto.appointmentId, queuePosition: 5 });
 
-      mockRepository.getQueueEntryById = vi.fn().mockResolvedValue(entry);
+      coreGetQueueEntryMock.mockResolvedValue(entry);
       coreReorderMock.mockResolvedValue(entry); // core returns the entry unchanged
 
       const result = await service.reorderQueue(dto);

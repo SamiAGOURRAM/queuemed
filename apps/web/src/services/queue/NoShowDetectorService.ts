@@ -8,20 +8,26 @@
 import { QueueConfig } from '@/config/QueueConfig';
 import { eventBus } from '../shared/events/EventBus';
 import { logger } from '../shared/logging/Logger';
-import {
-  AppointmentStatus,
-  type AbsentPatient,
-} from './models/QueueModels';
+import { AppointmentStatus } from './models/QueueModels';
 import {
   QueueEventType,
   type AppointmentStatusChangedEvent,
   type PatientMarkedAbsentEvent,
   type PatientReturnedEvent,
 } from './events/QueueEvents';
-import { QueueRepository } from './repositories/QueueRepository';
 import { QueueService } from './QueueService';
 import { coreContainer } from '../core/coreContainer';
-import type { ConfirmEarlyBird } from '@queuemed/core';
+import type { AbsentPatient, ConfirmEarlyBird } from '@queuemed/core';
+
+/**
+ * The absence reads this detector needs — satisfied by core's QueueService
+ * (`coreContainer.queue`). Injected so tests can supply a mock; production
+ * reads go through core (the SSOT), not a web-side Supabase repository.
+ */
+interface AbsenceReader {
+  getAbsentPatients(clinicId: string, startDate: string, endDate: string): Promise<AbsentPatient[]>;
+  getPendingGraceExpiries(referenceTime: Date, clinicId?: string): Promise<AbsentPatient[]>;
+}
 
 // Web adapter for core GapManager's early-bird confirmation port: prompts the
 // staff member via the browser. Server/agent callers get the default (decline).
@@ -42,7 +48,7 @@ const DEFAULT_GRACE_MINUTES = 15;
 const NO_SHOW_SCAN_INTERVAL_MS = 60_000;
 
 export class NoShowDetectorService {
-  private readonly repository: QueueRepository;
+  private readonly absenceReader: AbsenceReader;
   private readonly queueService: QueueService;
 
   private isInitialized = false;
@@ -55,9 +61,11 @@ export class NoShowDetectorService {
   private processingAppointmentIds: Set<string> = new Set();
   private unsubscribeFunctions: Array<() => void> = [];
 
-  constructor(repository?: QueueRepository, queueService?: QueueService) {
-    this.repository = repository || new QueueRepository();
-    this.queueService = queueService || new QueueService(this.repository);
+  constructor(absenceReader?: AbsenceReader, queueService?: QueueService) {
+    // Reads go through core (SSOT) by default; injectable for tests.
+    this.absenceReader = absenceReader || coreContainer.queue;
+    // QueueService is a pure facade over @queuemed/core now (no repository arg).
+    this.queueService = queueService || new QueueService();
     // Waitlist + gap-fill domain logic lives in @queuemed/core (SSOT); this
     // detector is web timer/realtime wiring that drives core's GapManager.
   }
@@ -169,7 +177,7 @@ export class NoShowDetectorService {
       const endOfDay = new Date(now);
       endOfDay.setHours(23, 59, 59, 999);
 
-      const absences = await this.repository.getAbsentPatients(
+      const absences = await this.absenceReader.getAbsentPatients(
         this.clinicId,
         startOfDay.toISOString(),
         endOfDay.toISOString()
@@ -216,7 +224,7 @@ export class NoShowDetectorService {
     this.isProcessing = true;
 
     try {
-      const expiredAbsences = await this.repository.getPendingGraceExpiries(new Date(), this.clinicId);
+      const expiredAbsences = await this.absenceReader.getPendingGraceExpiries(new Date(), this.clinicId);
 
       for (const absent of expiredAbsences) {
         await this.processSingleGraceExpiry(absent.appointmentId, absent);
