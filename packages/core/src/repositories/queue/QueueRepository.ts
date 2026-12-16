@@ -153,10 +153,7 @@ export class QueueRepository extends BaseRepository implements IQueueRepository 
         queue_status_token,
         created_at,
         updated_at,
-        profiles!appointments_patient_fkey (
-          full_name,
-          phone_number
-        )
+        patient:patients!appointments_patient_id_fkey(id, display_name)
       `)
       .eq('clinic_id', clinicId)
       .eq('appointment_date', date)
@@ -213,10 +210,7 @@ export class QueueRepository extends BaseRepository implements IQueueRepository 
         queue_status_token,
         created_at,
         updated_at,
-        profiles!appointments_patient_fkey (
-          full_name,
-          phone_number
-        )
+        patient:patients!appointments_patient_id_fkey(id, display_name)
       `)
       .eq('patient_id', patientId)
       .order('appointment_date', { ascending: false })
@@ -613,10 +607,7 @@ export class QueueRepository extends BaseRepository implements IQueueRepository 
         queue_status_token,
         created_at,
         updated_at,
-        profiles!appointments_patient_fkey (
-          full_name,
-          phone_number
-        )
+        patient:patients!appointments_patient_id_fkey(id, display_name)
       `)
       .eq('id', appointmentId)
       .single();
@@ -1348,7 +1339,7 @@ export class QueueRepository extends BaseRepository implements IQueueRepository 
    * Map database row to QueueEntry
    */
   private mapToQueueEntry(row: Record<string, unknown>): QueueEntry {
-    const profiles = row.profiles as { full_name?: string; phone_number?: string } | null;
+    const patient = row.patient as { id?: string; display_name?: string | null } | null;
     const patientId = (row.patient_id as string) ?? '';
     const apptDate = row.appointment_date as string | undefined;
     const toDate = (v: unknown): Date | undefined => (v ? new Date(v as string) : undefined);
@@ -1387,7 +1378,7 @@ export class QueueRepository extends BaseRepository implements IQueueRepository 
       createdAt: toDate(row.created_at) ?? new Date(),
       updatedAt: toDate(row.updated_at) ?? new Date(),
       patient: patientId
-        ? { id: patientId, fullName: profiles?.full_name ?? '', phoneNumber: profiles?.phone_number }
+        ? { id: patientId, fullName: patient?.display_name ?? '' }
         : undefined,
     };
   }
