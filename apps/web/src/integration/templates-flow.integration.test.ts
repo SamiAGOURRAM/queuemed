@@ -102,11 +102,7 @@ describe('Template Service Integration Smoke', () => {
       throw new Error(`Clinic setup failed: ${clinicInsert.error.message}`);
     }
 
-    const roleInsert = await supabase.from('user_roles').insert({
-      user_id: ownerUserId,
-      role: 'clinic_owner',
-      clinic_id: clinicId,
-    });
+    const roleInsert = await supabase.rpc('attach_owner_clinic', { p_clinic_id: clinicId });
 
     if (roleInsert.error) {
       throw new Error(`User role setup failed: ${roleInsert.error.message}`);

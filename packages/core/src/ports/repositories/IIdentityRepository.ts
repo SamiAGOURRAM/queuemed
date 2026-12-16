@@ -5,18 +5,21 @@
  * may see) is enforced server-side by RLS, not by this port. Lets the business
  * layer resolve a user's roles without binding to Supabase.
  */
-import type { AppRole, UserRoleEntry } from '../../types.js';
+import type { UserRoleEntry } from '../../types.js';
 
 export interface IIdentityRepository {
   /** All authorization-role assignments for a user (empty if none/blocked). */
   getUserRoles(userId: string): Promise<UserRoleEntry[]>;
 
   /**
-   * Idempotently assign a role to a user, scoped to a clinic (or null for a
-   * global role). No-op if that exact (user, role, clinic) assignment exists.
+   * Idempotently grant the signed-in caller the `staff` role for a clinic.
+   * The server refuses unless the caller is active staff of that clinic.
    */
-  assignRole(userId: string, role: AppRole, clinicId: string | null): Promise<void>;
+  ensureStaffRole(clinicId: string): Promise<void>;
 
-  /** Set/replace the clinic scope on a user's existing role assignment(s). */
-  setRoleClinic(userId: string, role: AppRole, clinicId: string): Promise<void>;
+  /**
+   * Scope the signed-in caller's `clinic_owner` role to a clinic.
+   * The server refuses unless the caller owns that clinic.
+   */
+  attachOwnerClinic(clinicId: string): Promise<void>;
 }

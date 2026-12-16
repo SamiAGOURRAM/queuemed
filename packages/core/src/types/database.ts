@@ -2751,6 +2751,10 @@ export type Database = {
         }
         Returns: Json
       }
+      attach_owner_clinic: {
+        Args: { p_clinic_id: string }
+        Returns: undefined
+      }
       calculate_priority_score: {
         Args: {
           p_appointment_type: Database["public"]["Enums"]["appointment_type"]
@@ -2908,6 +2912,10 @@ export type Database = {
         Returns: Json
       }
       expire_stale_medical_record_grants: { Args: never; Returns: Json }
+      ensure_staff_role: {
+        Args: { p_clinic_id: string }
+        Returns: undefined
+      }
       finalize_medical_record_otp_delivery: {
         Args: { p_error?: string; p_otp_id: string; p_success: boolean }
         Returns: Json

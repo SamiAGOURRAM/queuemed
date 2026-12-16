@@ -92,7 +92,7 @@ export default function AcceptInvitation() {
 
       // Grant the staff app-role (idempotent — no-op if already present).
       logger.debug("Assigning staff role", { userId: user.id, clinicId: invitation.clinicId });
-      await coreContainer.identity.assignRole(user.id, "staff", invitation.clinicId);
+      await coreContainer.identity.ensureStaffRole(invitation.clinicId);
 
       // Update invitation status
       await invitationService.updateInvitationStatus(invitation.id, "accepted", new Date());

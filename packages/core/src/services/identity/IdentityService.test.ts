@@ -21,8 +21,8 @@ const logger: ILogger = {
 function makeService(repo?: Partial<IIdentityRepository>) {
   const repository: IIdentityRepository = {
     getUserRoles: vi.fn().mockResolvedValue([]),
-    assignRole: vi.fn().mockResolvedValue(undefined),
-    setRoleClinic: vi.fn().mockResolvedValue(undefined),
+    ensureStaffRole: vi.fn().mockResolvedValue(undefined),
+    attachOwnerClinic: vi.fn().mockResolvedValue(undefined),
     ...repo,
   };
   return { service: new IdentityService(repository, logger), repository };
@@ -51,5 +51,21 @@ describe('IdentityService', () => {
     const boom = new Error('RLS blocked');
     const { service } = makeService({ getUserRoles: vi.fn().mockRejectedValue(boom) });
     await expect(service.getUserRoles('user-1')).rejects.toBe(boom);
+  });
+
+  it('delegates role writes to the server-checked repository calls', async () => {
+    const { service, repository } = makeService();
+    await service.ensureStaffRole('clinic-1');
+    await service.attachOwnerClinic('clinic-2');
+    expect(repository.ensureStaffRole).toHaveBeenCalledWith('clinic-1');
+    expect(repository.attachOwnerClinic).toHaveBeenCalledWith('clinic-2');
+  });
+
+  it('rejects a blank clinic id for role writes without hitting the repository', async () => {
+    const { service, repository } = makeService();
+    await expect(service.ensureStaffRole(' ')).rejects.toBeInstanceOf(ValidationError);
+    await expect(service.attachOwnerClinic('')).rejects.toBeInstanceOf(ValidationError);
+    expect(repository.ensureStaffRole).not.toHaveBeenCalled();
+    expect(repository.attachOwnerClinic).not.toHaveBeenCalled();
   });
 });

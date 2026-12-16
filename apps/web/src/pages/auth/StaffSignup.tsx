@@ -193,7 +193,7 @@ export default function StaffSignup() {
       // 5. Grant the staff app-role (idempotent — no-op if already present).
       logger.debug("Assigning staff role", { userId, clinicId: invitationClinicId });
       try {
-        await coreContainer.identity.assignRole(userId, "staff", invitationClinicId);
+        await coreContainer.identity.ensureStaffRole(invitationClinicId);
         logger.info("Staff role assigned", { userId, clinicId: invitationClinicId });
       } catch (roleError) {
         logger.error("user_roles assign error", roleError instanceof Error ? roleError : new Error(String(roleError)), { userId, clinicId: invitationClinicId });

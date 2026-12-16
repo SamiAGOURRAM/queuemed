@@ -9,7 +9,7 @@
  */
 import type { ILogger } from '../../ports/logger.js';
 import type { IIdentityRepository } from '../../ports/repositories/IIdentityRepository.js';
-import type { AppRole, UserRoleEntry } from '../../types.js';
+import type { UserRoleEntry } from '../../types.js';
 import { ValidationError } from '../../errors.js';
 import { BaseService } from '../BaseService.js';
 
@@ -32,32 +32,30 @@ export class IdentityService extends BaseService {
   }
 
   /**
-   * Idempotently grant a role to a user, scoped to a clinic (or null for a
-   * global role). Safe to call after accepting an invitation even if a
-   * database trigger already created the assignment.
+   * Idempotently grant the signed-in caller the `staff` role for a clinic,
+   * after they joined its staff (e.g. accepting an invitation). Safe even if
+   * the clinic_staff sync trigger already created the assignment; the server
+   * refuses if the caller is not active staff of that clinic.
    */
-  async assignRole(userId: string, role: AppRole, clinicId: string | null = null): Promise<void> {
-    if (!userId?.trim()) {
-      throw new ValidationError('User ID is required to assign a role');
+  async ensureStaffRole(clinicId: string): Promise<void> {
+    if (!clinicId?.trim()) {
+      throw new ValidationError('Clinic ID is required to grant the staff role');
     }
-    return this.executeWithLogging('assignRole', { service: 'IdentityService', userId, role }, async () => {
-      await this.repository.assignRole(userId, role, clinicId);
+    return this.executeWithLogging('ensureStaffRole', { service: 'IdentityService', clinicId }, async () => {
+      await this.repository.ensureStaffRole(clinicId);
     });
   }
 
   /**
-   * Attach (or move) a clinic scope onto a user's existing role — e.g. setting
-   * the new clinic on an owner's `clinic_owner` role right after creation.
+   * Scope the signed-in caller's `clinic_owner` role to a clinic they just
+   * created. The server refuses if the caller does not own that clinic.
    */
-  async attachClinicToRole(userId: string, role: AppRole, clinicId: string): Promise<void> {
-    if (!userId?.trim()) {
-      throw new ValidationError('User ID is required to scope a role');
-    }
+  async attachOwnerClinic(clinicId: string): Promise<void> {
     if (!clinicId?.trim()) {
-      throw new ValidationError('Clinic ID is required to scope a role');
+      throw new ValidationError('Clinic ID is required to scope the owner role');
     }
-    return this.executeWithLogging('attachClinicToRole', { service: 'IdentityService', userId, role }, async () => {
-      await this.repository.setRoleClinic(userId, role, clinicId);
+    return this.executeWithLogging('attachOwnerClinic', { service: 'IdentityService', clinicId }, async () => {
+      await this.repository.attachOwnerClinic(clinicId);
     });
   }
 }

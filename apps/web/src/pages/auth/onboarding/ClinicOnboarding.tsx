@@ -184,7 +184,7 @@ export default function ClinicOnboarding() {
       // Attach the new clinic to the owner's role (might already be set by a
       // DB trigger — non-fatal).
       try {
-        await coreContainer.identity.attachClinicToRole(currentUser.id, "clinic_owner", clinic.id);
+        await coreContainer.identity.attachOwnerClinic(clinic.id);
       } catch (roleError) {
         logger.warn("Role update error (might already be set from trigger)", {
           userId: currentUser.id,

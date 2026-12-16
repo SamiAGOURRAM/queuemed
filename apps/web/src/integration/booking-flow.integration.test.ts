@@ -280,18 +280,8 @@ describe('Web Booking Flow Integration Smoke', () => {
       throw new Error(`Invitation acceptance failed: ${invitationAccept.error?.message || 'unknown error'}`);
     }
 
-    const roleInsert = await supabase
-      .from('user_roles')
-      .insert({
-        user_id: staffUserId,
-        role: 'staff',
-        clinic_id: clinicId,
-      });
-
-    if (roleInsert.error) {
-      throw new Error(`Staff role assignment failed: ${roleInsert.error.message}`);
-    }
-
+    // The staff app-role is granted by the clinic_staff sync trigger; clients
+    // cannot write user_roles directly.
     const staffInsert = await supabase
       .from('clinic_staff')
       .insert({
